@@ -38,7 +38,7 @@ python3 -I -B "$adapter/smoke.py" --components --root "$lab"
 python3 -I -B "$adapter/smoke.py" --wayland --probe --root "$lab"
 ```
 
-Die ersten beiden Prüfungen verwenden ein flüchtiges leeres Profil ohne Fenster und Netzwerk. `--components` baut eine zweite, kurzlebige Kopie mit einer isolierten Testfläche für die Leiste. Nur dort werden synthetische Ereignisse erzeugt. Die dritte Prüfung öffnet das Testfenster für 18 Sekunden mit dem eigenen Profil. Der Bericht weist getrennt aus, ob der echte Composer vorhanden war.
+Die ersten beiden Prüfungen verwenden ein flüchtiges leeres Profil ohne Fenster und Netzwerk. `--components` baut eine zweite, kurzlebige Kopie mit einer isolierten Testfläche für die Leiste. Nur dort werden synthetische Ereignisse erzeugt. Die dritte Prüfung öffnet das Testfenster für 18 Sekunden mit dem eigenen Profil. Dafür ein leeres Testprofil verwenden. Der Bericht weist getrennt aus, ob der echte Composer vorhanden war.
 
 Mit folgendem Befehl bleibt die Offline-Vorschau bis zum Schließen geöffnet.
 
@@ -47,6 +47,24 @@ python3 -I -B "$adapter/smoke.py" --wayland --root "$lab"
 ```
 
 Für den angemeldeten Test ist eine **bewusste Freigabe des normalen Netzwerkverkehrs der Desktop-App** erforderlich. Nur dafür kann der letzte Befehl um `--online` ergänzt werden. Dann gelten die Netzwerkanfragen und die reguläre Anmeldung der App. Den produktiven Profilordner, Zugangsdaten, Cookies oder Datenbanken niemals in das Labor kopieren. Browser- und Schlüsselbundübergaben sind im isolierten Profil unbestätigt. Bei einer Integritätsmeldung sofort beenden. Die ausführbare Datei der Kopie nicht direkt starten, da dabei die Profiltrennung des Starters fehlen würde.
+
+Für den manuellen Test gibt `--ui-status` nur vorgegebene Start- und Anzeigemeldungen aus. Der Starter filtert die Ausgabe im Speicher und legt dafür keine Protokolldatei an. Mit Freigabe für den angemeldeten Test lautet der Befehl
+
+```fish
+python3 -I -B "$adapter/smoke.py" --wayland --online --ui-status --root "$lab"
+```
+
+In Codex unter „New chat“ erscheint die Leiste über „This computer“ und „Choose project“. Die Meldung `home in viewport` bestätigt die Lage des Elements im Fenster. Unter „Details“ steht „Neuer Codex-Chat“. Ohne aktiven Thread bleiben Messwerte als „–“ gekennzeichnet. Die Anzeige und der Dashboard-Dialog lassen sich ohne Versand einer Nachricht prüfen.
+
+## Nur die Oberfläche aktualisieren
+
+Bei geschlossener Vorschau und unverändertem Hostpaket kann das installierte Testabbild seine Dashboard-Registrierung behalten. Der folgende Befehl prüft die vorhandene Vorschau samt Originalbackup und erneuert bei Bedarf nur das Rendererarchiv und dessen Eintrag in der Prüfsummenliste.
+
+```fish
+python3 -I -B "$adapter/install.py" update-renderer --root "$lab"
+```
+
+Die Aktion erhält Testprofil, Berichte, Hooks und Backend. Sie bricht bei laufender Vorschau, abweichender Version oder beschädigtem Abbild ab. Ein zweiter Lauf mit demselben Build ändert keine Datei.
 
 ## Dashboard
 
@@ -94,7 +112,7 @@ python3 -I -B "$adapter/install.py" uninstall --root "$lab"
 | Aktion | Wirkung |
 |---|---|
 | `diagnose` | Prüft unterstützte Version, Paketdateien und lokale Buildfähigkeit. Mit `--root` zusätzlich die vollständige Prüfsummenliste des Testabbilds. |
-| `repair` | Baut die Kopie auf Basis des geprüften Systempakets neu auf. Auch nach Quellcodeänderungen verwenden. Das Dashboard anschließend bei Bedarf erneut registrieren. |
+| `repair` | Baut die Kopie auf Basis des geprüften Systempakets neu auf. Auch nach Backend-Änderungen verwenden. Das Dashboard anschließend bei Bedarf erneut registrieren. |
 | `rollback` | Stellt die originale Rendererdatei aus dem lokal geprüften Backup in der Kopie wieder her. Der Vorschau-Starter akzeptiert nur den Modus `preview`. Die originale Anwendung ist jederzeit regulär über `chatgpt` startbar. |
 | `uninstall` | Entfernt das geprüfte Abbild samt Backup. Testprofil und private Exporte bleiben erhalten. Unbekannte Dateien im Abbild lösen einen Abbruch aus. |
 

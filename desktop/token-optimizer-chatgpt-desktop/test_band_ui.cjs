@@ -9,10 +9,14 @@ const A = '01931a8d-4c92-724a-b63e-432faa7a21dc'
 const B = '01931a8d-4c92-724a-b63e-432faa7a21dd'
 const root = '[data-token-optimizer]'
 const portal = '[data-above-composer-portal]'
-const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><style>body{margin:12px auto;width:calc(100% - 24px);max-width:820px} textarea{display:block;width:95%;height:48px}</style>
+const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><style>
+body{margin:12px auto;width:calc(100% - 24px);max-width:820px} textarea{display:block;width:95%;height:48px}
+[data-above-composer-portal]{display:grid} [data-above-composer-portal]:empty,.loading{display:none}
+</style>
 <script defer src="/band.js"></script></head><body>
-<div data-codex-composer-root data-composer-placement="thread">
-<div data-above-composer-portal data-above-composer-conversation-id="${A}"></div>
+<div data-codex-composer-root data-composer-placement="home" class="loading">
+<div data-above-composer-portal></div>
+<div data-utility>This computer · Choose project</div>
 <textarea aria-label="Testeingabe"></textarea></div></body></html>`
 
 async function check() {
@@ -51,7 +55,38 @@ async function check() {
     }})
     const locator = s => page.locator(root + ' ' + s)
     const field = s => locator(s).textContent()
+    const composer = page.locator('[data-codex-composer-root]')
+    await page.waitForFunction(() => document.readyState === 'complete')
+    assert.equal(await page.locator(root).count(),0)
+    await composer.evaluate(n => n.classList.remove('loading'))
     await locator('.context b').waitFor()
+    const band = await page.locator(root).boundingBox()
+    const utility = await page.locator('[data-utility]').boundingBox()
+    assert.ok(band.height > 0 && band.y + band.height <= utility.y)
+    await locator('.toggle').click()
+    assert.match(await field('.tip'), /Neuer Codex-Chat/)
+    assert.ok(await locator('.bind').isHidden())
+    assert.ok(await locator('.fresh').isHidden())
+    await locator('.toggle').click()
+    await page.locator(portal).evaluate((n,a) => n.dataset.aboveComposerConversationId=a,A)
+    await usage(A,100000)
+    assert.equal(await field('.context b'),'–')
+    await composer.evaluate(n => n.dataset.composerPlacement='thread')
+    assert.equal(await field('.context b'),'50 %')
+    await composer.evaluate(n => n.dataset.composerPlacement='home')
+    assert.equal(await field('.context b'),'–')
+    await composer.evaluate(n => n.dataset.composerPlacement='panel')
+    await page.locator(root).waitFor({state:'detached'})
+    await composer.evaluate(n => {
+      n.firstElementChild.dataset.aboveComposerProgressContent=''
+      n.dataset.composerPlacement='home'
+    })
+    assert.equal(await page.locator(root).count(),0)
+    await composer.evaluate(n => {
+      delete n.firstElementChild.dataset.aboveComposerProgressContent
+      n.dataset.composerPlacement='thread'
+    })
+    await send('account/updated',{})
     assert.equal(await field('.context b'),'–')
     assert.equal(await page.locator(root).count(),1)
     assert.equal(await page.locator(root).evaluate(n => getComputedStyle(n).position), 'static')
@@ -135,11 +170,28 @@ async function check() {
     await frame.locator('#to-start').waitFor()
     await locator('.close').click()
     await locator('.panel').waitFor({state:'detached'})
+    await page.locator('form').evaluate(n => {
+      delete n.dataset.chatgptComposer
+      n.dataset.threadFindComposer = 'true'
+      n.dataset.composerPlacement = 'home'
+    })
+    await page.locator(root).waitFor({state:'detached'})
+    await page.locator('form').evaluate((n,id) => {
+      const portal = document.createElement('div')
+      portal.dataset.aboveComposerPortal = 'true'
+      portal.dataset.aboveComposerConversationId = id
+      n.prepend(portal)
+    },A)
+    await locator('.toggle').waitFor()
+    await usage(A,100000)
+    assert.equal(await field('.context b'),'–')
+    assert.ok(await locator('.bind').isHidden())
     await page.reload()
+    await composer.evaluate(n => n.classList.remove('loading'))
     await page.locator(root+'[data-compact]').waitFor()
     assert.deepEqual(errors,[])
     assert.deepEqual(requests,[])
-    console.log('Firefox',browser.version(),'passed: layout, stream, limits, files, session/account changes, modes, dashboard, isolation')
+    console.log('Firefox',browser.version(),'passed: New chat, CSS visibility, layout, stream, limits, files, session/account changes, modes, dashboard, isolation')
   } finally {
     if (browser) await browser.close()
     if (!process.env.GPT_UI_SHOTS) fs.rmSync(temp,{recursive:true,force:true})

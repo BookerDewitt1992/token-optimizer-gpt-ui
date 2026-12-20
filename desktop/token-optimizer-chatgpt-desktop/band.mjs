@@ -17,22 +17,34 @@ function prefs() {
   } catch { return {} }
 }
 
-function target() {
-  const selector = '[data-codex-composer-root][data-composer-placement="thread"],form[data-chatgpt-composer][data-composer-placement]'
-  const candidates = [...document.querySelectorAll(selector)].filter(n =>
+const composerSelector = [
+  '[data-codex-composer-root][data-composer-placement="home"]',
+  '[data-codex-composer-root][data-composer-placement="thread"]',
+  'form[data-chatgpt-composer][data-composer-placement]',
+  'form[data-thread-find-composer="true"][data-composer-placement="home"]:has(> [data-above-composer-portal])'
+].join(',')
+
+function target(roots = document.querySelectorAll(composerSelector)) {
+  const candidates = [...roots].filter(n =>
     n.isConnected && !n.closest('[inert],[hidden],[aria-hidden=true]') && n.getClientRects().length &&
     getComputedStyle(n).visibility !== 'hidden')
   if (candidates.length !== 1) return null
   const root = candidates[0]
+  // Both ordinary ChatGPT and Work Home use forms. Neither establishes
+  // that a local Codex thread owns the form's conversation ID.
   if (root.matches('form')) return { parent:root, chat:true, id:null }
+  const home = root.dataset.composerPlacement === 'home'
   const parent = root.firstElementChild
+  // The pending home utility bar can precede the real composer. Wait for
+  // hydration instead of inserting into a placeholder or a progress portal.
   if (!parent?.matches('[data-above-composer-portal]') ||
       parent.matches('[data-above-composer-progress-content],[data-above-composer-fixed-content-portal],[data-environment-setup-content]')) return null
-  const id = parent.getAttribute('data-above-composer-conversation-id')
-  return { parent, chat:false, id:isId(id) ? id : null }
+  // Home can already carry a prewarmed ID. It is not an active thread.
+  const id = home ? null : parent.getAttribute('data-above-composer-conversation-id')
+  return { parent, chat:false, home, id:isId(id) ? id : null }
 }
 
-function mount({ parent, chat, id }) {
+function mount({ parent, chat, home, id }) {
   const host = document.createElement('div')
   host.dataset.tokenOptimizer = ''
   const root = host.attachShadow({ mode:'open' })
@@ -185,6 +197,7 @@ function mount({ parent, chat, id }) {
       count(s.checkpoints),time(s.checkpointAtMs),amount(s.measuredSavings),amount(s.estimatedSavings),cache,time(s.lastEventAtMs)]
     rows.forEach((row,i) => { row.textContent = values[i] ?? dash })
     $('.tip').textContent = chat ? 'ChatGPT-Chat · Keine lokalen Codex-Messdaten für diesen Chat.'
+      : home ? 'Neuer Codex-Chat · Messwerte erscheinen, sobald für diesen Chat Daten vorliegen.'
       : !id ? 'Keine eindeutige lokale Thread-ID.'
       : s.contextPercent >= 85 ? 'Kontext fast voll. Vor /compact einen Checkpoint prüfen. Kompaktierung kann Tokens verbrauchen.'
       : score !== null && score < 55 ? 'Niedrige Kontextqualität. Ursachen im Dashboard prüfen.'
@@ -263,7 +276,7 @@ function mount({ parent, chat, id }) {
   if (chat) parent.prepend(host)
   else parent.append(host)
   draw()
-  return { parent, chat, id, host, draw, remove() {
+  return { parent, chat, home, id, host, draw, remove() {
     clearInterval(timer)
     clearHandoff()
     forget()
@@ -273,17 +286,39 @@ function mount({ parent, chat, id }) {
 }
 
 let current, pending = false
+const observed = new Set()
+const sizeObserver = new ResizeObserver(schedule)
 function reconcile() {
   pending = false
-  const t = target()
+  const roots = new Set(document.querySelectorAll(composerSelector))
+  // Display can change via CSS alone once the desktop finishes loading.
+  for (const root of observed) if (!roots.has(root)) {
+    sizeObserver.unobserve(root)
+    observed.delete(root)
+  }
+  for (const root of roots) if (!observed.has(root)) {
+    sizeObserver.observe(root)
+    observed.add(root)
+  }
+  const t = target(roots)
   if (current && (!current.host.isConnected || current.parent !== t?.parent ||
-      current.id !== t.id || current.chat !== t.chat)) {
+      current.id !== t.id || current.chat !== t.chat || current.home !== t.home)) {
     current.remove()
     current = null
   }
   if (t && !current) {
     current = mount(t)
     console.info('token-optimizer: composer mounted')
+    const band = current
+    requestAnimationFrame(() => {
+      if (band !== current || !band.host.isConnected) return
+      const rect = band.host.getBoundingClientRect()
+      if (rect.height > 0 && rect.width > 0 && rect.top < innerHeight && rect.bottom > 0 &&
+          rect.left < innerWidth && rect.right > 0 && band.host.checkVisibility({opacityProperty:true,visibilityProperty:true})) {
+        console.info(t.chat ? 'token-optimizer: chatgpt in viewport' : t.home
+          ? 'token-optimizer: home in viewport' : 'token-optimizer: thread in viewport')
+      } else console.info('token-optimizer: band outside viewport')
+    })
   }
 }
 function schedule() {
@@ -299,7 +334,9 @@ function start() {
     else schedule()
   })
   observer.observe(document.documentElement, { subtree:true, childList:true, attributes:true,
-    attributeFilter:['data-above-composer-conversation-id','data-composer-placement','inert','hidden','aria-hidden','data-chatgpt-composer','data-codex-composer-root'] })
+    attributeFilter:['data-above-composer-conversation-id','data-composer-placement','data-above-composer-portal',
+      'data-above-composer-progress-content','data-above-composer-fixed-content-portal','data-environment-setup-content',
+      'inert','hidden','aria-hidden','data-thread-find-composer','data-chatgpt-composer','data-codex-composer-root'] })
   new MutationObserver(() => { schedule(); current?.draw() }).observe(document.documentElement,
     {attributes:true,attributeFilter:['class','data-theme']})
   for (const q of [dark, still]) q.addEventListener('change', () => current?.draw())

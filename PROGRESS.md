@@ -24,4 +24,10 @@ Beide App-Server erkennen die registrierten Einstiege des [Dashboards](desktop/t
 
 Der erste native Komponententest zeigte, dass Owl keine weitere App-Seite als privilegierten Frame lädt. Die neue Dashboard-Komponente bleibt im bestehenden Dokument. Alle elf Ansichten, Messupdates und Layoutprüfungen liefen in der zusätzlichen kurzlebigen Owl-Kopie mit synthetischen Daten. Der [Testbericht](TEST_REPORT.md) hält die Resultate und die Grenzen fest.
 
-Als Nächstes die [Abnahme im angemeldeten Testprofil](ROADMAP.md) durchführen. Ein erneuter Einstieg sollte mit der Paketdiagnose beginnen, danach nur geänderte Schnittstellen nachprüfen. Keine Freigabe für eine produktive Installation, Netzwerk-Tests mit dem Nutzerkonto, Modellaufrufe der Erweiterung oder Veröffentlichung erteilt.
+## 20.12.2026 · Phase 1 im angemeldeten Testprofil
+
+Für den manuellen Test wurde die separate Vorschau mit Netzwerk gestartet. Der Nutzer meldete sich selbst an. Sein erstes Bild zeigte in „New chat“ keine Leiste. Der Adapter erfasste nur `thread`. Er berücksichtigt jetzt auch `home`, beobachtet Größenänderungen und ignoriert dort vorbereitete Sitzungs-IDs. Die Aktion `update-renderer` erneuerte das geprüfte Abbild bei erhaltener Dashboard-Registrierung. Die Option `--ui-status` filtert die Ausgabe des manuellen Tests auf feste Zustandsmeldungen.
+
+Der Nutzer bestätigte die Leiste über der Projektwahl, das Öffnen der Details und die Dateiauswahl im Dashboard. Nach einer selbst gesendeten Testanfrage erschienen die Kontext- und Wochenanzeige sowie Tokenwerte in einem lokalen Codex-Thread. Beim Wechsel in einen leeren Chat verschwand der Kontextwert und kehrte im ursprünglichen Thread wieder. Die Abnahme dieses Ablaufs ist bestanden. Screenshots, Nutzerdaten und Gesprächsinhalte bleiben außerhalb des Repositorys.
+
+Die [Roadmap](ROADMAP.md) nennt die weiteren Prüfungen. Bei der Fortsetzung zuerst den Paketstand prüfen. Das Testprofil ist inzwischen angemeldet, für automatische Tests ausschließlich leere Profile verwenden. Keine Freigabe für eine produktive Installation, automatische Modellaufrufe oder Veröffentlichung.

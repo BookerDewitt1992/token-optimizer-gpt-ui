@@ -4,17 +4,35 @@
   if (location.origin !== 'app://-' || window !== window.top) return
   const fixture = document.createElement('div')
   const container = fixture.attachShadow({mode:'closed'})
+  const composer = document.createElement('div')
+  composer.dataset.codexComposerRoot = ''
+  composer.dataset.composerPlacement = 'home'
   const parent = document.createElement('div')
+  parent.dataset.aboveComposerPortal = 'true'
   const input = document.createElement('textarea')
-  container.append(parent, input)
+  composer.append(parent, input)
+  container.append(composer)
   document.body.append(fixture)
   const id = '00000000-0000-7000-8000-000000000001'
   const owner = {location:{origin:'https://test.invalid'}}
-  const band = mount({parent, id, chat:false})
-  const ui = band.host.shadowRoot
+  const find = () => target(container.querySelectorAll(composerSelector))
+  let band
   let check = 0
   const assert = ok => { check++; if (!ok) throw Error('check ' + check) }
   try {
+    const home = find()
+    assert(home?.home && home.parent === parent && home.id === null)
+    band = mount(home)
+    const rect = band.host.getBoundingClientRect()
+    assert(rect.height > 0 && rect.bottom <= input.getBoundingClientRect().top)
+    assert(band.host.shadowRoot.querySelector('.bind').hidden)
+    band.remove()
+    parent.dataset.aboveComposerConversationId = id
+    assert(find().id === null)
+    composer.dataset.composerPlacement = 'thread'
+    assert(find().id === id)
+    band = mount(find())
+    const ui = band.host.shadowRoot
     assert(ui.querySelector('.context b').textContent === '–')
     for (let i=1;i<=5;i++) {
       const data = {type:'mcp-notification',hostId:'local',method:'thread/tokenUsage/updated',
@@ -57,7 +75,7 @@
     assert(!ui.querySelector('.panel'))
     console.info('token-optimizer: component checks passed')
   } finally {
-    band.remove()
+    band?.remove()
     fixture.remove()
   }
 })().catch(e => console.error('token-optimizer: component checks failed ' + e.message))

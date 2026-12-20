@@ -4,13 +4,14 @@
 
 * Die [Projektgrundlage](PROJECT_CONTEXT.md) ist lokal gesichert. Die [Funktionsmatrix](FEATURE_PARITY.md) vergleicht den Fork mit den beiden tatsächlich relevanten Codex-Versionen.
 * Der Testbuild enthält eine im Dokumentfluss montierte Statusleiste und das bestehende Dashboard als lokale Komponente. Der reguläre MCP-Weg ist als eigener Marktplatz verfügbar. Messung, Kompaktierungsprotokoll und Übergabe sind pro Thread getrennt.
-* Die Installation und die Wiederherstellung des Originals sind gegen das reale CachyOS-Paket getestet. [TEST_REPORT.md](TEST_REPORT.md) trennt den Hoststart, die isolierte Komponentenprüfung und die ausstehende Anmeldung.
+* Die Installation und die Wiederherstellung des Originals sind gegen das reale CachyOS-Paket getestet. [TEST_REPORT.md](TEST_REPORT.md) trennt den Hoststart, die isolierte Komponentenprüfung und den angemeldeten Test.
+* **Phase 1** im angemeldeten Codex-Fenster bestätigt „New chat“, Details, Dashboard-Dialog und Live-Werte in einem lokalen Thread. Der Wechsel zwischen diesem Thread und einem leeren Chat erhält die Zuordnung im selben Fenster.
 
 ## Nächster Abnahmeschritt
 
-Für die Abnahme ist ein eigens angemeldeter Testthread in der separaten Vorschau nötig. Der Nutzer führt die reguläre Anmeldung selbst durch. Keine produktive Sitzung übernehmen. Erst danach lassen sich diese Punkte verlässlich abschließen.
+Weitere manuelle Tests erfolgen in der separaten Vorschau. Die erste Testanfrage hat der Nutzer selbst gesendet. Die Erweiterung startet keine Modellaufrufe.
 
-1. Im normalen Chat und in zwei lokalen Codex-Threads die tatsächlichen Composer-Knoten, Höhe, Sichtbarkeit bei kleinen Fenstern und Eingabefokus prüfen. Die Leiste darf nicht in der Nachrichtenspalte schweben oder andere Portalnutzer verdrängen.
+1. In einem normalen ChatGPT-Chat die sichtbare Position und Trennung von Codex prüfen. Im Desktop bei kleinen Fenstern, neben weiteren Portalnutzern und bei Eingabefokus kontrollieren, dass die Leiste keine Bedienelemente verdeckt.
 2. Mit zwei unterschiedlich belasteten Threads während des Streamings wechseln. Nur die zugehörigen Ereignisse dürfen die Threadwerte verändern. Kontowerte, Resetzeiten und Ausfall der Dateiquelle vergleichen. Die Zustellung im zweiten Fenster und nach Wiederaufnahme getrennt prüfen.
 3. Konsistenz zwischen Messdatei und sichtbarer Leiste nachweisen. Datei-Handle nach atomarem Ersatz, Zugriffsverlust, Konto- und Threadwechsel prüfen. Die authentifizierte Desktop-Dateiauswahl und das Öffnen des globalen sowie des gesprächsbezogenen Dashboard-Eintrags testen.
 4. Nur nach separater Aktivierung der Hooks eine vom Host ausgelöste Kompaktierung beobachten und den tatsächlichen Ereignisablauf mit dem lokalen Vorher-Nachher-Protokoll abgleichen. Geschätzte und gemessene Daten getrennt bewerten. Kostenpflichtige Tests brauchen eine bewusste Auswahl.
