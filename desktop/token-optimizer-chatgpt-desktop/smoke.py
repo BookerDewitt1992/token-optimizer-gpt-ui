@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start a verified copy offline in an ephemeral, headless Linux sandbox."""
+"""Start a verified test copy in a Linux sandbox. Offline and headless by default."""
 import argparse
 import fcntl
 import os
@@ -14,7 +14,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install
 
 
-def run(root, graphical=False, online=False, probe=False, testdir=None):
+def ui_status(line):
+    """Only allow constant status labels out of the preview's output pipe."""
+    if b"asar" in line.lower() and b"integrity" in line.lower():
+        return "integrity warning"
+    for label in ("renderer ready", "composer mounted", "home in viewport",
+                  "thread in viewport", "chatgpt in viewport", "band outside viewport"):
+        if b'"token-optimizer: ' + label.encode("ascii") + b'"' in line:
+            return label
+    if b"rendererWindowVisible=true" in line:
+        return "window visible"
+    if b"hostId=local " in line and b"state=connected" in line:
+        return "local server connected"
+    if line.startswith(b"bwrap:"):
+        return "sandbox error"
+
+
+def interactive(cmd, env):
+    # No log file or raw host messages, including on failure. Limit each read.
+    reported = set()
+    with subprocess.Popen([*cmd, "--enable-logging=stderr"], env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        while chunk := child.stdout.readline(65536):
+            status = ui_status(chunk)
+            if not status or status in reported:
+                continue
+            if status in ("window visible", "local server connected"):
+                reported.add(status)
+            print(status, flush=True)
+            if status == "integrity warning":
+                child.terminate()
+                raise ValueError("Integritätsmeldung. Test abgebrochen.")
+        if child.wait():
+            raise ValueError("Testfenster mit Fehler beendet")
+
+
+def run(root, graphical=False, online=False, probe=False, testdir=None, status_only=False):
     install.check_package()
     data = install.verify_lab(root)
     app = root / "image/app"
@@ -68,6 +103,8 @@ def run(root, graphical=False, online=False, probe=False, testdir=None):
                 "--bind", env["HOME"], env["HOME"], "--chdir", env["HOME"],
                 "/preview/ChatGPT", "--ozone-platform=wayland",
                 "--user-data-dir=" + env["XDG_CONFIG_HOME"] + "/Test"]
+        if status_only:
+            return interactive(cmd, env)
         if not probe:
             return subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, check=True)
     else:
@@ -113,9 +150,12 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--wayland", action="store_true", help="Separate graphical preview with the persistent lab profile")
     parser.add_argument("--online", action="store_true", help="Allow the Wayland preview to use normal host networking")
+    parser.add_argument("--ui-status", action="store_true", help="Show only fixed renderer and window status labels during manual testing")
     parser.add_argument("--probe", action="store_true", help="End the offline graphical test after 18 s")
     parser.add_argument("--components", action="store_true", help="Second disposable image with a synthetic Shadow DOM test")
     args = parser.parse_args()
+    if args.ui_status and (not args.wayland or args.probe or args.components):
+        parser.error("--ui-status ist nur für die manuelle Wayland-Vorschau verfügbar")
     if args.probe and args.online:
         parser.error("Die automatische Prüfung läuft offline")
     if args.online and not args.wayland:
@@ -128,6 +168,6 @@ if __name__ == "__main__":
                 with tempfile.TemporaryDirectory() as testdir:
                     run(args.root, args.wayland, args.online, args.probe, testdir)
             else:
-                run(args.root, args.wayland, args.online, args.probe)
+                run(args.root, args.wayland, args.online, args.probe, status_only=args.ui_status)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Abbruch: {error}")

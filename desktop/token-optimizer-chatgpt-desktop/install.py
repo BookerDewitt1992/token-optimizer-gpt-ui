@@ -173,11 +173,60 @@ def replace_image(root, staged):
         raise
 
 
+def update_renderer(root, previous):
+    """Refresh a verified preview under the same exclusive lock as rollback."""
+    if not previous or previous["mode"] != "preview" or previous["release"] != RELEASE:
+        raise ValueError("Aktive Testkopie der geprüften Version erforderlich")
+    image = root / "image"
+    web = image / "app" / WEB
+    backup = image / "original-webview.asar"
+    for name in (*previous["files"], "manifest.json"):
+        if (image / name).stat().st_nlink != 1:
+            raise ValueError("Unerwarteter Hardlink im Testabbild")
+    check_package()
+    for name, digest in PIN.items():
+        if sha(backup if name == WEB else image / "app" / name) != digest:
+            raise ValueError("Ungeprüfte Anwendung oder abweichendes Originalbackup")
+
+    extra = renderer.assets()
+    renderer.verify(web)
+    with web.open("rb") as stream:
+        header, offset = renderer.read_header(stream)
+        files = dict(renderer.entries(header))
+        index = renderer.read_entry(stream, offset, files[renderer.INDEX])
+        if index.count(renderer.TAG) != 1 or renderer.BAND not in files:
+            raise ValueError("Unbekannter Vorschau-Renderer")
+        if all(renderer.read_entry(stream, offset, files[key]) == value for key, value in extra.items()):
+            return "Renderer bereits aktuell."
+
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        base = Path(work) / "next"
+        # Never write through a hard link to either mutable file. Retain the
+        # existing plugin, hooks, application and backup byte-for-byte.
+        omit = {image: ["manifest.json"], web.parent: [web.name]}
+        shutil.copytree(image, base, copy_function=os.link,
+                        ignore=lambda folder, names: omit.get(Path(folder), []))
+        new_web = base / "app" / WEB
+        renderer.build(backup, new_web, extra)
+        new_web.chmod(stat.S_IMODE(web.stat().st_mode))
+        renderer.verify(new_web, extra)
+        updated = inventory(base)
+        expected = dict(previous["files"])
+        expected["app/" + WEB] = updated["app/" + WEB]
+        if updated != expected:
+            raise ValueError("Testabbild während des Updates verändert")
+        output(base / "manifest.json", {**previous, "files":updated})
+        replace_image(root, base)
+    return "Renderer der Testkopie aktualisiert. Profil und Dashboard-Registrierung bleiben erhalten."
+
+
 def change(root, action):
     image = root / "image"
     if action == "uninstall" and not image.exists():
         return "Kein Testabbild installiert."
     previous = verify_lab(root, intact=action != "repair") if image.exists() else None
+    if action == "update-renderer":
+        return update_renderer(root, previous)
     if action in ("uninstall", "repair", "rollback") and registration(root).exists():
         raise ValueError("Zuerst das Dashboard im Testprofil mit dashboard-off abmelden")
     if action == "uninstall":
@@ -308,7 +357,8 @@ def validate_root(root, create):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["diagnose", "install", "repair", "rollback", "report", "uninstall", "dashboard-on", "dashboard-off"])
+    parser.add_argument("action", choices=["diagnose", "install", "repair", "update-renderer", "rollback",
+                                          "report", "uninstall", "dashboard-on", "dashboard-off"])
     parser.add_argument("--root", type=Path, help="Absoluter Pfad zu einem eigenen token-optimizer-lab")
     args = parser.parse_args()
     os.umask(0o077)

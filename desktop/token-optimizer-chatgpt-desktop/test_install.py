@@ -1,8 +1,11 @@
 """Lifecycle and official plugin discovery. Only temporary, owned lab directories."""
+import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import selectors
+import struct
 import subprocess
 import sys
 import tempfile
@@ -12,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install as lab
+import smoke
 
 
 def call(root, verb, success=True):
@@ -94,6 +98,8 @@ class Installer(unittest.TestCase):
             self.assertEqual(json.loads(report.read_bytes())["runtime"], "codex")
             self.assertEqual(report.stat().st_mode & 0o777, 0o600)
             call(root, "dashboard-on")
+            self.assertIn("bereits aktuell", call(root, "update-renderer"))
+            self.assertEqual(web.stat().st_ino, inode)
             for binary in {str(lab.SYSTEM / "resources/codex"), os.getenv("GPT_UI_TEST_APP_SERVER")} - {None}:
                 status = discover(root, binary)
                 self.assertEqual(status["pluginId"], lab.NAME + "@token-optimizer-lab")
@@ -122,6 +128,154 @@ class Installer(unittest.TestCase):
             self.assertFalse(image.exists())
             self.assertTrue(report.exists())
             lab.check_package()
+
+
+class PreviewStatus(unittest.TestCase):
+    def test_only_fixed_labels_are_printed(self):
+        source = b'private example\nrendererWindowVisible=true\nrendererWindowVisible=true\n' \
+                 b'prefix "token-optimizer: home in viewport" example\n' \
+                 b'"token-optimizer: unknown sample"\n"token-optimizer: thread in viewport"\n'
+        with patch.object(smoke.subprocess, "Popen") as run, patch.object(sys, "stdout", io.StringIO()) as out:
+            process = run.return_value.__enter__.return_value
+            process.stdout = io.BytesIO(source)
+            process.wait.return_value = 0
+            smoke.interactive(["example"], {})
+            self.assertEqual(out.getvalue().splitlines(), ["window visible", "home in viewport", "thread in viewport"])
+
+    def test_integrity_warning_stops_preview(self):
+        with patch.object(smoke.subprocess, "Popen") as run, patch.object(sys, "stdout", io.StringIO()) as out:
+            process = run.return_value.__enter__.return_value
+            process.stdout = io.BytesIO(b"example ASAR integrity error\n")
+            with self.assertRaisesRegex(ValueError, "Integrit"):
+                smoke.interactive(["example"], {})
+            process.terminate.assert_called_once()
+            self.assertEqual(out.getvalue(), "integrity warning\n")
+
+
+class RendererUpdate(unittest.TestCase):
+    """Small valid synthetic archives, no installed assets or desktop processes."""
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name) / "token-optimizer-lab"
+        self.root.mkdir(mode=0o700)
+        self.image = self.root / "image"
+        self.marker = self.root / ".token-optimizer"
+        lab.output(self.marker, {"format": lab.MARK})
+        self.report = self.root / "profile/dashboard.json"
+        lab.output(self.report, {"test":True})
+        (self.root / "profile/.codex").mkdir()
+        self.enterContext(patch.dict(os.environ, lab.profile_env(self.root)))
+        lab.output(lab.registration(self.root), {"test":"keep"})
+        self.backend = self.image / "marketplace/backend.py"
+        self.backend.parent.mkdir(parents=True)
+        self.backend.write_text("# synthetic")
+        self.web = self.image / "app" / lab.WEB
+        self.web.parent.mkdir(parents=True)
+        self.host = self.image / "app/ChatGPT"
+        self.host.write_bytes(b"synthetic host")
+        self.backup = self.image / "original-webview.asar"
+        index = b"<html><head></head><body></body></html>"
+        info = {"offset":"0", "size":len(index), "integrity":lab.renderer.integrity(index)}
+        header = json.dumps({"files":{"webview":{"files":{
+            "index.html":info, "assets":{"files":{}}
+        }}}}).encode()
+        padding = bytes(-len(header) % 4)
+        size = len(header) + len(padding) + 8
+        self.backup.write_bytes(struct.pack("<4I", 4, size, size - 4, len(header)) + header + padding + index)
+        lab.renderer.build(self.backup, self.web, {lab.renderer.BAND:b"old"})
+        self.web.chmod(0o600)
+        self.manifest = self.image / "manifest.json"
+        lab.output(self.manifest, {"format":lab.MARK, "root":str(self.root), "mode":"preview",
+                                  "release":lab.RELEASE, "files":lab.inventory(self.image)})
+        self.enterContext(patch.object(lab, "PIN", {lab.WEB:lab.sha(self.backup), "ChatGPT":lab.sha(self.host)}))
+        self.package = self.enterContext(patch.object(lab, "check_package"))
+        self.assets = {lab.renderer.BAND:b"new"}
+        self.enterContext(patch.object(lab.renderer, "assets", return_value=self.assets))
+
+    def update(self):
+        return lab.change(self.root, "update-renderer")
+
+    def test_only_renderer_and_manifest_change_then_noop(self):
+        keep = (self.host, self.backup, self.backend, self.report, lab.registration(self.root))
+        before = [(p.stat().st_ino, p.read_bytes()) for p in keep]
+        self.update()
+        self.package.assert_called_once()
+        self.assertEqual([(p.stat().st_ino, p.read_bytes()) for p in keep], before)
+        self.assertEqual(self.web.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(all(p.stat().st_nlink == 1 for p in keep))
+        self.assertEqual(lab.verify_lab(self.root)["mode"], "preview")
+        lab.renderer.verify(self.web, self.assets)
+        inode = self.web.stat().st_ino
+        with patch.object(lab.renderer, "build", side_effect=AssertionError):
+            self.assertIn("bereits aktuell", self.update())
+        self.assertEqual(self.web.stat().st_ino, inode)
+
+    def test_running_preview_holds_shared_lock(self):
+        with self.marker.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with patch.object(sys, "argv", ["install.py", "update-renderer", "--root", str(self.root)]):
+                old = os.umask(0o077)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        lab.main()
+                finally:
+                    os.umask(old)
+        self.package.assert_not_called()
+
+    def test_wrong_version_original_or_missing_image(self):
+        data = json.loads(self.manifest.read_bytes())
+        for field, value in (("release", "unknown"), ("mode", "original")):
+            self.manifest.write_text(json.dumps({**data, field:value}))
+            with self.assertRaises(ValueError):
+                self.update()
+        self.image.rename(self.root / "unused")
+        with self.assertRaises(ValueError):
+            self.update()
+        self.package.assert_not_called()
+
+    def test_corruption_external_links_and_false_manifest(self):
+        external = self.root / "outside"
+        for path in (self.manifest, self.web, self.backup, self.backend):
+            external.hardlink_to(path)
+            with self.assertRaisesRegex(ValueError, "Hardlink"):
+                self.update()
+            external.unlink()
+        self.backup.write_bytes(b"incorrect backup")
+        with self.assertRaisesRegex(ValueError, "Abweichende Dateien"):
+            self.update()
+        data = json.loads(self.manifest.read_bytes())
+        data["files"][self.backup.name][0] = lab.sha(self.backup)
+        self.manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "Originalbackup"):
+            self.update()
+
+    def test_failed_build_restores_original_files(self):
+        before = lab.inventory(self.root)
+
+        def partial(source, target, assets):
+            target.write_bytes(b"partial")
+            raise OSError("no space")
+
+        with patch.object(lab.renderer, "build", side_effect=partial), self.assertRaises(OSError):
+            self.update()
+        self.assertEqual(lab.inventory(self.root), before)
+        self.assertEqual(self.web.stat().st_nlink, 1)
+
+    def test_failed_second_rename_restores_old_image(self):
+        before = lab.inventory(self.root)
+        rename = Path.rename
+
+        def fail_second(path, target):
+            if path.name == "next" and target == self.image:
+                raise OSError("rename failed")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", fail_second), self.assertRaisesRegex(OSError, "rename failed"):
+            self.update()
+        self.assertEqual(lab.inventory(self.root), before)
+        self.assertEqual(self.web.stat().st_nlink, 1)
 
 
 if __name__ == "__main__":
