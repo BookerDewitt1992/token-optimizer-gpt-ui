@@ -56,13 +56,35 @@ python3 -I -B "$adapter/smoke.py" --wayland --online --read-limits --ui-status -
 
 Mit `--read-limits` ruft der Starter vor dem Öffnen einmal die Codex-Kontingente des angemeldeten Testprofils ab. Der Abruf benötigt Netzwerkzugriff und löst keine Modellanfrage aus. Ohne diese Option wartet die Leiste auf Daten aus dem Fenster oder einer Messdatei. Das Wochenlimit kann dann erst nach einer Antwort sichtbar werden. Wenn das Konto nur ein Wochenfenster meldet, entfällt die 5-Stunden-Anzeige.
 
-Für den Startwert entsteht eine zusätzliche private, kurzlebige Kopie im Testverzeichnis. Sie benötigt rund 2 GiB Platz und wird beim regulären Beenden des Starters aufgeräumt. Die Startwerte sind auf numerische Anteils- und Zeitangaben begrenzt. Ein fehlgeschlagener Abruf blockiert die Vorschau nicht. Bei normalen Online-Starts ohne `--read-limits` entfällt dieser zusätzliche Prozess.
+Für den Startwert entsteht eine zusätzliche private, kurzlebige Kopie im Testverzeichnis. Sie benötigt rund 2 GiB Platz und wird beim regulären Beenden des Starters aufgeräumt. Die Kontingentdaten sind auf numerische Anteils- und Zeitangaben begrenzt. Ein fehlgeschlagener Abruf blockiert die Vorschau nicht. Bei normalen Online-Starts ohne `--read-limits` entfällt dieser zusätzliche Prozess.
 
 In Codex unter „New chat“ erscheint die Leiste über „This computer“ und „Choose project“. Die Meldung `home in viewport` bestätigt die Lage des Elements im Fenster. `weekly gauge ready` bedeutet, dass der Adapter einen gültigen Wochenstand an die Anzeige übergeben hat. Ohne aktiven Thread bleiben dessen individuelle Messwerte unbekannt.
 
+## Optionale Startbewertung für einen freigegebenen Einzelchat
+
+Nur im separaten, privaten Labor und nur nach Freigabe für diesen Verlauf verwenden. Voraussetzung ist der [einmalige Export](#messdaten-und-übergaben) mit `--quality`. Im eingerichteten Einzelfall wurde die Bindung bereits vorgenommen. Der erste Befehl ist nur zur Ersteinrichtung gedacht, der zweite startet die Vorschau mit beiden optionalen Abrufen.
+
+```fish
+python3 -I -B "$adapter/smoke.py" --bind-quality --root "$lab"
+python3 -I -B "$adapter/smoke.py" --wayland --online --read-limits --read-quality --ui-status --root "$lab"
+```
+
+`--bind-quality` prüft den bisherigen Export und die eindeutige Zuordnung. Es legt einmalig einen privaten Prüfwert in `$lab/.quality-anchor` an und überschreibt keine bestehende Bindung. `--read-quality` berechnet die Bewertung beim Start neu. Sie benötigt für sich genommen keine Netzwerkfreigabe. Ohne diesen Schalter findet keine Startauswertung statt. Bei einer geänderten Exportdatei, einem weiteren Testthread oder unklarer Zuordnung entfällt sie. Die Datei enthält keine Berechtigung für weitere Sitzungen.
+
+Die Anzeige „≈“ kennzeichnet eine Schätzung. Abweichende Live-Zähler, eine Kompaktierung oder ein Kontowechsel verwerfen die Startbewertung. Sie ist kein fortlaufender Zugriff auf den Chat. Für eine laufende lokale Messung bleibt die manuelle Auswahl möglich.
+
 ## Oberfläche und Messadapter aktualisieren
 
-Bei geschlossener Vorschau und unverändertem Hostpaket kann das installierte Testabbild seine Dashboard-Registrierung behalten. Der folgende Befehl prüft die vorhandene Vorschau samt Originalbackup und erneuert bei Bedarf nur das Rendererarchiv und dessen Eintrag in der Prüfsummenliste.
+**Bei einer neuen Engine-Version** die gestoppte Testkopie neu aufbauen. Das lokale Plugin übernimmt die Version aus `.codex-plugin/plugin.json`. Diagnose, Start, Bericht und Teilupdates prüfen diese Version. Bei registriertem Dashboard vor dem Neuaufbau `dashboard-off` und anschließend `dashboard-on` verwenden. Der Ablauf für den Wechsel auf 5.13.88 erhält das separate Profil.
+
+```fish
+python3 -I -B "$adapter/install.py" dashboard-off --root "$lab"
+python3 -I -B "$adapter/install.py" repair --root "$lab"
+python3 -I -B "$adapter/install.py" diagnose --root "$lab"
+python3 -I -B "$adapter/install.py" dashboard-on --root "$lab"
+```
+
+Bei geschlossener Vorschau und unverändertem Hostpaket und identischer Engine kann das installierte Testabbild seine Dashboard-Registrierung behalten. Der folgende Befehl prüft die vorhandene Vorschau samt Originalbackup und erneuert bei Bedarf nur das Rendererarchiv und dessen Eintrag in der Prüfsummenliste.
 
 ```fish
 python3 -I -B "$adapter/install.py" update-renderer --root "$lab"
@@ -70,7 +92,7 @@ python3 -I -B "$adapter/install.py" update-renderer --root "$lab"
 
 Die Aktion erhält Testprofil, Berichte, Hooks und Backend. Sie bricht bei laufender Vorschau, abweichender Version oder beschädigtem Abbild ab. Ein zweiter Lauf mit demselben Build ändert keine Datei.
 
-Für den Wechsel von Phase 1 auf Phase 2 zusätzlich die beiden Messskripte im Abbild aktualisieren. Dafür genügt der folgende Befehl, der auch die Oberfläche prüft und bei Bedarf erneuert. Er erhält die Dashboard-Registrierung.
+Für Änderungen an `metrics.py` oder `publish.py` bei identischer Engine genügt `update-adapter`. Die Aktion erneuert auch das Rendererarchiv bei Bedarf und erhält die Dashboard-Registrierung.
 
 ```fish
 python3 -I -B "$adapter/install.py" update-adapter --root "$lab"
@@ -79,6 +101,8 @@ python3 -I -B "$adapter/install.py" update-adapter --root "$lab"
 ## Dashboard
 
 In einem lokalen Codex-Thread öffnet **Dashboard → Dieser Chat** die laufende Auswertung direkt. Sie benötigt keine Datei. Nur die vom Host beobachteten Werte und gegebenenfalls die ausdrücklich verbundene Messdatei dieses Chats fließen ein. Der Quellhinweis unterscheidet den Live-Stand, gespeicherte Zähler und eine Messdatei.
+
+**Details → Kompakt** reduziert die Höhe und verbirgt die Cache-Anzeige. Die gemeldeten Kontingente samt Beschriftung bleiben sichtbar. Ein 5-Stunden-Fenster erscheint nur bei einem entsprechenden Messwert. Im lokalen Codex-Thread öffnet ein Klick auf das Qualitätssymbol „?“ direkt den Bereich **Qualitätsbewertung** im Chat-Dashboard.
 
 Für die **gesamte Profilauswertung** bei geschlossener Testkopie die folgenden Befehle ausführen. Der Bericht kann Sitzungsdaten und Projektnamen aus dem Testprofil enthalten. Ein bereits registriertes Dashboard braucht keine erneute Registrierung.
 
@@ -102,7 +126,7 @@ set thread THREAD-UUID
 env HOME="$lab/profile" CODEX_HOME="$lab/profile/.codex" python3 -I -B "$adapter/publish.py" --once --quality "$thread"
 ```
 
-In **Details → Messdatei verbinden** die Datei `$lab/profile/Tokenstand.json` wählen. Der Export bleibt privat im Testprofil erhalten. Eine vorhandene Datei wird nicht überschrieben. Vor dem nächsten einmaligen Export die eigene Datei umbenennen oder entfernen. Die ID in der Datei muss zum geöffneten Thread passen. „≈“ markiert eine Bewertung mit unkalibrierter Vergleichskurve.
+Unter **Dashboard → Dieser Chat → Qualitätsbewertung → Messdatei verbinden** oder **Details → Messdatei verbinden** die Datei `$lab/profile/Tokenstand.json` wählen. Der Export bleibt privat im Testprofil erhalten. Eine vorhandene Datei wird nicht überschrieben. Vor dem nächsten einmaligen Export die eigene Datei umbenennen oder entfernen. Die ID in der Datei muss zum geöffneten Thread passen. „≈“ markiert eine Bewertung mit unkalibrierter Vergleichskurve.
 
 Für laufende Aktualisierungen im eigenen Unterverzeichnis entfällt `--once`. Den Schalter `--quality` nur für die zusätzliche Auswertung des ausgewählten Verlaufs angeben.
 

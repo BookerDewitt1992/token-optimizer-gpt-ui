@@ -1,6 +1,27 @@
 # Testbericht vom 20.12.2026
 
-**Stand nach Phase 2.** In der angemeldeten Linux-Testkopie erschienen die Leiste, das Live-Dashboard und das Wochenlimit beim Start. Der Nutzer bestätigte den Wechsel zwischen bestehendem und leerem Chat. Der vollständige Profilbericht mit allen elf Ansichten wurde separat in Owl mit synthetischen Daten geprüft.
+## Abgleich mit 5.13.88 am 20.12.2026
+
+**Prüfstand** ist der lokale Merge `12ec122a` mit den nachfolgenden Adapteränderungen bis `15ac9565`. Öffentlicher Fork und Upstream stehen auf `356c23e4`. Die Tests der Engine liefen im temporären Archiv des Merges mit Leerzeichen im Pfad. Alle automatischen Prüfungen nutzten isolierte Profile.
+
+| Prüfung | Ergebnis |
+|---|---|
+| Upstream-Auswahl, Python 3.14.10 und pytest 9.2.0 | 1.283 bestanden, 2 Untertests bestanden, 7 Windows- bzw. PowerShell-Fälle übersprungen. Die Auswahl der [Funktionsmatrix](FEATURE_PARITY.md) wurde um `tests/test_{baseline_proof,capacity_gain_dashboard,pilot_report_weekly_limit,quality_first_turn,weekly_limit_card}.py` ergänzt. |
+| [Fehlgeschlagener Job im Original](https://github.com/alexgreensh/token-optimizer/actions/runs/50159386433/job/154678068797) | Der Claude-Hook gab dort keine JSON-Antwort aus. `tests/test_hook_wire_contract.py::test_posttooluse_bash_compresses_and_archives_on_the_wire` bestand separat je dreimal mit Python 3.12.16 und 3.14.10. Die gesamte Datei bestand lokal unter 3.12.16 mit 57 Tests und 2 ausgelassenen Cowork-Fällen. Ursache im GitHub-Lauf ungeklärt. |
+| Claude-Desktop-Referenz | `npm test` bestand mit 17 Testdateien. |
+| GPT-UI-Adapter | 110 verschiedene Python- und Node-Tests bestanden. Davon 33 zur Messung, 17 zu Ereignissen, 12 zum Verlauf, 7 zum Startabruf, 8 zu Hooks, 6 zur Übergabe, 8 zum Dashboard und 19 zum Installer. Die Hook-Suite lief mit beiden App-Servern. |
+| Installation am geprüften Paket | Vollständiger Zyklus mit leerem Profil, Registrierung, Prüfungen, Rollback, Reparatur und Deinstallation. Der erzeugte Bericht enthält die Version des Codex-Manifests. Die Teilaktualisierung eines Abbilds mit anderer Engine-Version wird zurückgewiesen. |
+| Firefox 153.0 | Alle elf Ansichten lokal und via MCP. Der Testprozess erhält die JSON-RPC-Anfrage nun über eine endliche Eingabedatei, damit die Sandbox das Dateiende zuverlässig signalisiert. Echte Datei-Handles im privaten Dateisystem des Testursprungs mit simuliertem Auswahldialog, erneutes Lesen nach dem Schreiben, parallele Änderungen, fehlerhafte Zuordnung und Kompaktierung aus einem anderen Fenster bestanden. |
+| Kompaktansicht | Der bisherige Test prüfte das Vorhandensein der Zahl. CSS konnte sie trotzdem verbergen. Firefox prüft jetzt die Sichtbarkeit von Wert und Label bei verschiedenen Breiten. In der separaten Offline-Kopie von Owl waren die Abmessungen für „Woche“ bei 320, 660 und 740 Pixeln positiv. Klick auf Qualität, Fokus im Dialog, Trennen der Messdatei und Profilbericht bestanden mit synthetischen Daten. |
+| Angemeldete Testkopie | Nach dem Neuaufbau und nach dem Austausch der Oberfläche meldete die Vorschau jeweils den Startwert für die Woche und einen sichtbaren Thread. Der Nutzer bestätigte anschließend die sichtbare Wochenzahl. Die Qualitätsanzeige ohne verbundene Messdatei blieb zunächst bei „?“. |
+
+**Qualität beim Start.** Die native Offline-Kopie zeigt mit synthetischen Daten die markierte Bewertung erst nach Zuordnung des aktiven lokalen Threads an. Ein neuer Zählerstand entfernt die alte Bewertung. Fünf zusätzliche Python-Tests prüfen die Bindung an den Export, die Eindeutigkeit einschließlich der Archive, SQLite, Dateirechte und Sitzungswechsel. Die JS-Tests prüfen zusätzlich abweichende Zähler und Kontowechsel während des Abgleichs. Der erste gemeinsame Online-Start nach dem Abruf der Kontingente ergab keinen eindeutigen Qualitätsstand. Die korrigierte Reihenfolge prüft die Sitzung vor dem Start des separaten Kontingentprozesses.
+
+Der echte System-Dateidialog bei atomarem Dateiersatz und zwei parallel antwortende Desktop-Threads bleiben separate Prüffälle. Die Erweiterung hat keine automatische Nachricht gesendet. Die neu freigegebene Startauswertung war auf den einzigen gebundenen Testchat begrenzt.
+
+## Frühere Prüfungen auf Basis von 5.13.79
+
+In der angemeldeten Linux-Testkopie erschienen die Leiste, das Live-Dashboard und das Wochenlimit beim Start. Der Nutzer bestätigte den Wechsel zwischen bestehendem und leerem Chat. Der vollständige Profilbericht mit allen elf Ansichten wurde separat in Owl mit synthetischen Daten geprüft.
 
 ## Phase 2 im angemeldeten Testprofil
 
