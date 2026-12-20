@@ -167,14 +167,26 @@ def read_object(path):
     return {}, None
 
 
-def optimizer_data(home, path, result, now, *, use_saved_quality=True):
+def proxy_label(curve):
+    if isinstance(curve, str) and curve.startswith("openai-") and "proxy" in curve:
+        return "astra-proxy" if "for-astra" in curve else "proxy"
+
+
+def optimizer_data(home, path, result, now, *, use_saved_quality=True, model=None):
     sid = result["sessionId"]
     directory = home / "token-optimizer"
     # The Codex quality writer uses the rollout stem. Some hooks use the ID.
     for stem in dict.fromkeys((path.stem, sid)) if use_saved_quality else ():
         cache, mtime = read_object(directory / f"quality-cache-{stem}.json")
+        degradation = obj(obj(cache.get("breakdown")).get("context_fill_degradation"))
+        curve = degradation.get("quality_curve")
+        cached_model = cache.get("model") or degradation.get("model")
         if (cache.get("session_file", path.name) != path.name
                 or cache.get("session_id", sid) not in (sid, path.stem)
+                or (result["compactions"] is not None and "compactions" in cache
+                    and count(cache["compactions"]) != result["compactions"])
+                or (model and cached_model and model != cached_model)
+                or (curve is not None and not (isinstance(curve, str) and curve.startswith("openai-")))
                 or cache.get("measured") is False or cache.get("base_source") == "assumed-empty"):
             continue
         health = number(cache.get("resource_health"), 100)
@@ -186,6 +198,8 @@ def optimizer_data(home, path, result, now, *, use_saved_quality=True):
                 "score": score, "grade": grade if grade in ("S", "A", "B", "C", "D", "F") else None,
                 "observedAtMs": timestamp(cache.get("timestamp")) or mtime,
             }
+            if label := proxy_label(curve):
+                result["quality"]["curve"] = label
             break
     checkpoints = directory / "checkpoints"
     try:
@@ -294,8 +308,8 @@ def quality_worker():
         sample = dict(score=score["resource_health"], grade=score["resource_health_grade"],
                       contextTokens=data["context_tokens"], contextWindow=data["model_context_window"],
                       compactions=data["compactions"])
-        if "proxy" in curve:
-            sample["curve"] = "astra-proxy" if astra else "proxy"
+        if label := proxy_label(curve):
+            sample["curve"] = label
     emit(sample)
 
 
@@ -334,6 +348,7 @@ class Cursor:
         self.offset = 0
         self.previous_compacted = False
         self.before_compact = None
+        self.model = None
         self.quality_usage = False
         self.quality_version = self.quality_value = None
         self.values = empty(sid, "ok")
@@ -357,6 +372,12 @@ class Cursor:
         payload = codex._payload(row)
         kind = payload.get("type")
         ts = timestamp(row.get("timestamp"))
+        model = codex._extract_model(payload)
+        if model and model != self.model:
+            # The quality parser uses the last model in the file. Do not
+            # apply its curve to the previous model's token report.
+            self.model = model if len(model) <= 128 else None
+            self.quality_usage = False
         if family == "session_meta":
             if payload.get("id") != r["sessionId"]:
                 raise ValueError
@@ -460,14 +481,18 @@ class Reader:
         self.next_score = time.monotonic() + QUALITY_INTERVAL
         try:
             value = score_rollout(stream, r, now)
-            current = cursor.path.stat()
-            if (not os.path.samestat(info, current) or (current.st_size, current.st_ctime_ns) != version
-                    or locate(self.home, r["sessionId"])[0] != cursor.path):
-                return None
-            cursor.quality_version, cursor.quality_value = version, value
-            return value
-        except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return None  # Transient failure. Retry after the normal interval.
+        finally:
+            # A rebind during scoring invalidates all counters, even on a
+            # timeout. An append to the same file only invalidates the score.
+            if locate(self.home, r["sessionId"])[0] != cursor.path:
+                raise ValueError
+        current = os.fstat(stream.fileno())
+        if (current.st_size, current.st_ctime_ns) != version:
             return None
+        cursor.quality_version, cursor.quality_value = version, value
+        return value
 
     def snapshot(self, sid, now=None):
         if not isinstance(sid, str) or not UUID.fullmatch(sid):
@@ -486,6 +511,8 @@ class Reader:
                 result = cursor.values.copy()
                 if self.quality:
                     result["quality"] = self.sample(cursor, stream, info, now)
+                if not cursor.valid(path, stream, path.lstat()):
+                    return empty(sid, "unavailable")
             self.slots[sid] = cursor
             if len(self.slots) > MAX_SLOTS:
                 self.slots.popitem(last=False)
@@ -501,7 +528,7 @@ class Reader:
                         expires = window["observedAtMs"] + minutes * 60_000
                     if not expires or expires <= now:
                         result[key] = None
-            optimizer_data(self.home, path, result, now, use_saved_quality=not self.quality)
+            optimizer_data(self.home, path, result, now, use_saved_quality=not self.quality, model=cursor.model)
             if (result["contextPercent"] or 0) >= 80:
                 result["recommendation"] = "Kontext fast voll. Arbeitsstand sichern und Komprimierung prüfen."
             elif any((result[k] or {}).get("percentUsed", 0) >= 90 for k in ("fiveHour", "week")):

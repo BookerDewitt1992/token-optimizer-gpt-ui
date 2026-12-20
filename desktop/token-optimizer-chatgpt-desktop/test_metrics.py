@@ -353,8 +353,58 @@ class MetricsTests(unittest.TestCase):
                 return result
 
             scorer.side_effect = rotate
-            self.assertIsNone(reader.snapshot(A, NOW)["quality"])
+            self.assertEqual(reader.snapshot(A, NOW), metrics.empty(A, "unavailable"))
             self.assertEqual(scorer.call_count, 2)
+
+    def test_quality_waits_for_usage_from_the_selected_model(self):
+        path = self.rollout(A, row("user_message", message=PRIVATE), event(), model="gpt-5.5")
+        append(path, row(None, "turn_context", model="gpt-6.3-astra"),
+               row("token_count", rate_limits={"limit_id": "codex"}))
+        reader = metrics.Reader(self.home, quality=True)
+        switched = reader.snapshot(A, NOW)
+        self.assertIsNone(switched["quality"])
+        self.assertEqual(switched["totalTokens"], 28000)
+        append(path, event(5000, total=34000))
+        self.assertEqual(reader.snapshot(A, NOW)["quality"]["curve"], "astra-proxy")
+
+    def test_quality_timeout_allows_retry_and_in_place_rewrite_invalidates_counts(self):
+        path = self.rollout(A, event(), model="gpt-5.5")
+        reader = metrics.Reader(self.home, quality=True)
+        timeout = subprocess.TimeoutExpired("quality", 5)
+        result = {"score": 65, "grade": "C", "observedAtMs": NOW}
+        with patch.object(metrics, "score_rollout", side_effect=[timeout, result]), \
+                patch.object(metrics.time, "monotonic", return_value=1) as clock:
+            self.assertIsNone(reader.snapshot(A, NOW)["quality"])
+            clock.return_value += metrics.QUALITY_INTERVAL
+            self.assertEqual(reader.snapshot(A, NOW)["quality"], result)
+
+        def rewrite(*args):
+            path.write_bytes(b"")
+            self.rollout(B, event(total=18000), filename=A, model="gpt-5.5")
+            return result
+
+        with patch.object(metrics, "score_rollout", side_effect=rewrite):
+            reader = metrics.Reader(self.home, quality=True)
+            self.assertEqual(reader.snapshot(A, NOW), metrics.empty(A, "unavailable"))
+
+    def test_rebound_index_invalidates_entire_sample(self):
+        original = self.rollout(A, event(), model="gpt-5.5")
+        latest = self.rollout(A, event(total=18000), filename=B)
+        conn = sqlite3.connect(self.home / "state_10.sqlite")
+        self.addCleanup(conn.close)
+        conn.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT)")
+        conn.execute("INSERT INTO threads VALUES (?,?)", (A, str(original)))
+        conn.commit()
+        reader = metrics.Reader(self.home, quality=True)
+
+        def rebind(*args):
+            conn.execute("UPDATE threads SET rollout_path=? WHERE id=?", (str(latest), A))
+            conn.commit()
+            return {"score": 80, "grade": "A", "observedAtMs": NOW}
+
+        with patch.object(metrics, "score_rollout", side_effect=rebind):
+            self.assertEqual(reader.snapshot(A, NOW), metrics.empty(A, "unavailable"))
+        self.assertEqual(reader.snapshot(A, NOW)["totalTokens"], 18000)
 
     def test_quality_opt_in_requires_test_profile(self):
         env = {"HOME": str(self.root), "CODEX_HOME": str(self.root / ".codex")}
@@ -417,6 +467,29 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(self.snapshot()["quality"]["score"], 74.4)
         os.utime(path, (time.time() + 2, time.time() + 2))
         self.assertIsNone(self.snapshot()["quality"])
+
+    def test_saved_quality_keeps_proxy_label_and_checks_model_and_compactions(self):
+        path = self.rollout(A, event(), model="gpt-6-astra")
+        report = self.data / f"quality-cache-{path.stem}.json"
+
+        def cached(model, curve, compactions=0):
+            save(report, resource_health=80, resource_health_grade="A", model=model,
+                 session_file=path.name, compactions=compactions,
+                 breakdown={"context_fill_degradation": {"quality_curve": curve, "detail": PRIVATE}})
+            return self.snapshot()["quality"]
+
+        astra = "openai-gpt-5.5-proxy-for-astra (uncalibrated)"
+        proxy = "openai-gpt-5.5-proxy (uncalibrated)"
+        self.assertEqual(cached("gpt-6-astra", astra)["curve"], "astra-proxy")
+        self.assertNotIn(PRIVATE, json.dumps(self.snapshot()))
+        self.assertIsNone(cached("gpt-6-astra", "anthropic-default"))
+        self.assertIsNone(cached("gpt-6-astra", []))
+        self.assertIsNone(cached("gpt-5.6", proxy))
+        append(path, row(None, "turn_context", model="gpt-5.6"), event())
+        self.assertEqual(self.snapshot()["quality"]["curve"], "proxy")
+        append(path, row(None, "compacted"))
+        self.assertIsNone(self.snapshot()["quality"])
+        self.assertEqual(cached("gpt-5.6", proxy, compactions=1)["score"], 80)
 
     def test_one_time_export_is_private_and_never_overwrites(self):
         self.rollout(A, row("user_message", message=PRIVATE), event(), model="gpt-6.3-astra")
@@ -503,6 +576,25 @@ class MetricsTests(unittest.TestCase):
             child.wait(timeout=3)
             child.stdout.close()
             child.stderr.close()
+
+    def test_publisher_preserves_intervening_files_and_edits(self):
+        self.rollout(A, event())
+        path = self.home / "token-optimizer-ui" / (A + ".json")
+        for change in ("create", "replace", "edit", "edit-before-stop"):
+            with self.subTest(change=change):
+                with publish.output(self.home, A) as send:
+                    if change != "create":
+                        send(self.snapshot())
+                    destination = path.with_suffix(".other") if change == "replace" else path
+                    save(destination, unrelated=PRIVATE)
+                    if change == "replace":
+                        destination.replace(path)
+                    if change != "edit-before-stop":
+                        with self.assertRaises((PermissionError, FileExistsError)):
+                            send(self.snapshot())
+                self.assertEqual(json.loads(path.read_bytes()), {"unrelated": PRIVATE})
+                path.unlink()
+                self.assertEqual(list(path.parent.iterdir()), [])
 
     def test_publish_quality_accepts_exact_legacy_export(self):
         self.rollout(A, row("user_message", message=PRIVATE), event(), model="gpt-5.5")

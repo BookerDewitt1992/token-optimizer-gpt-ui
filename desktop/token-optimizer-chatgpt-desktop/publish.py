@@ -22,6 +22,12 @@ def private(info, mode):
         raise PermissionError
 
 
+def unchanged(expected, current):
+    return (os.path.samestat(expected, current)
+            and expected.st_ctime_ns == current.st_ctime_ns
+            and expected.st_size == current.st_size)
+
+
 @contextmanager
 def output(home, sid):
     if not metrics.UUID.fullmatch(sid):
@@ -39,12 +45,13 @@ def output(home, sid):
     with os.fdopen(os.open(lock, flags, 0o600), "rb") as handle:
         private(os.fstat(handle.fileno()), 0o600)
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        owned = None
+        initial = owned = None
         try:
             # A hard stop can leave our last snapshot behind. Never replace
             # an unrelated private file solely because its name matches.
             with suppress(FileNotFoundError):
-                private(path.lstat(), 0o600)
+                initial = path.lstat()
+                private(initial, 0o600)
                 previous, _ = metrics.read_object(path)
                 fields = metrics.empty(sid, "ok").keys()
                 if (previous.get("sessionId") != sid
@@ -60,8 +67,17 @@ def output(home, sid):
                         os.fchmod(temp.fileno(), 0o600)
                         temp.write(json.dumps(result, allow_nan=False, separators=(",", ":")).encode() + b"\n")
                         temp.flush()
+                        # The lock coordinates publishers, but an editor or
+                        # file manager can still take over the selected path.
+                        expected = owned or initial
+                        if expected is None:
+                            os.link(temp.name, path)
+                            os.unlink(temp.name)
+                        else:
+                            if not unchanged(expected, path.lstat()):
+                                raise PermissionError
+                            os.replace(temp.name, path)
                         owned = os.fstat(temp.fileno())
-                        os.replace(temp.name, path)
                     finally:
                         with suppress(FileNotFoundError):
                             os.unlink(temp.name)
@@ -69,7 +85,7 @@ def output(home, sid):
             yield publish
         finally:
             with suppress(FileNotFoundError):
-                if owned and os.path.samestat(path.lstat(), owned):
+                if owned and unchanged(owned, path.lstat()):
                     path.unlink()
             with suppress(FileNotFoundError):
                 if os.path.samestat(lock.lstat(), os.fstat(handle.fileno())):
