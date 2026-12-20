@@ -112,10 +112,39 @@ async function check() {
     assert.equal(await field('.week b'),'17 %')
     assert.equal(await field('.cache b'),'79 %')
     assert.equal(await page.evaluate(() => document.activeElement.tagName), 'TEXTAREA')
+    assert.match(await field('.headline'), /810.250 Token gesamt/)
+    assert.ok(!/gespart/i.test(await field('.headline')))
+    // The host and the browser clipboard stay untouched.
+    await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{
+      configurable:true, value:{writeText: async t => { window.copiedForTest = t }}
+    }))
+    await locator('.context').click()
+    assert.match(await field('.factBody'), /124.000 von 200.000/)
+    await usage(A,180000)
+    assert.match(await field('.factBody'), /180.000 von 200.000/)
+    assert.match(await field('.headline'),/Kontext fast voll/)
+    await locator('.compactCopy').click()
+    assert.equal(await page.evaluate(() => window.copiedForTest), '/compact')
+    await usage(A,124000)
+    await locator('.cache').click()
+    assert.equal(await locator('.mark[aria-expanded=true]').count(),1)
+    assert.equal(await locator('.context').getAttribute('aria-expanded'),'false')
+    assert.match(await field('.factBody'),/612.000 von 770.000/)
+    assert.ok(await locator('.compactCopy').isHidden())
+    await locator('.cache').press('Escape')
+    assert.ok(await locator('#explanation').isHidden())
+    assert.ok(await locator('.cache').evaluate(el => el.matches(':focus')))
+    await locator('.week').click()
+    assert.match(await field('.factBody'),/83 %.*Reset/)
+    await locator('.week').click()
+    assert.ok(await locator('#explanation').isHidden())
+    await locator('.five').click()
+    assert.match(await field('.factBody'),/64 %.*Reset/)
     await locator('.toggle').click()
     await send('account/rateLimits/updated',{rateLimits:{limitId:'codex',
       primary:{windowDurationMins:10080,usedPercent:25,resetsAt:Math.round(Date.now()/1000)+98000}}})
     assert.ok(await locator('.five').isHidden())
+    assert.ok(await locator('#explanation').isHidden())
     assert.equal(await field('.week b'),'25 %')
     assert.equal(await locator('.remember').getAttribute('aria-pressed'),'false')
     await locator('.remember').click()
@@ -128,6 +157,14 @@ async function check() {
     assert.ok(await locator('.live .split').isVisible())
     await usage(B,30000)
     assert.equal(await field('.live [data-gauge=context] b'),'62 %')
+    await send('thread/status/changed',{threadId:B,status:{type:'active',activeFlags:['waitingOnApproval']}})
+    assert.notEqual(await locator('.pet').getAttribute('data-pose'),'ask')
+    await send('thread/status/changed',{threadId:A,status:{type:'active',activeFlags:['waitingOnUserInput']}})
+    assert.equal(await locator('.pet').getAttribute('data-pose'),'ask')
+    assert.match(await field('.headline'),/deine Eingabe/)
+    for (const threadId of [A,B]) {
+      await send('thread/status/changed',{threadId,status:{type:'active',activeFlags:[]}})
+    }
     await usage(A,62000)
     assert.equal(await field('.live [data-gauge=context] b'),'31 %')
     if (process.env.GPT_UI_SHOTS) {
@@ -258,6 +295,27 @@ async function check() {
     await locator('.quality b').getByText('–').waitFor()
     assert.equal(await page.evaluate(() => window.changed),null)
     assert.equal(await field('.context b'),'62 %')
+    // A publisher may disappear while an outstanding getFile() never
+    // resolves. Its score must still expire without a new host message.
+    await page.evaluate(id => {
+      const stamp = Date.now() - 28000
+      const sample = {sessionId:id, status:'ok', totalTokens:810250, contextWindow:200000,
+        contextTokens:124000, quality:{score:87,observedAtMs:stamp,checkedAtMs:stamp}}
+      let first = true
+      window.showOpenFilePicker = async () => [{ getFile: async () => {
+        if (!first) return new Promise(() => {})
+        first = false
+        return new File([JSON.stringify(sample)], id + '.json')
+      } }]
+    },A)
+    await locator('.bind').click()
+    await locator('.quality b').getByText('87').waitFor()
+    await page.evaluate(() => { void window.changed() })
+    await locator('.quality b').getByText('–').waitFor({timeout:3400})
+    assert.match(await field('.note'),/Keine aktuelle Bewertung/)
+    assert.equal(await field('.context b'),'62 %')
+    await locator('.bind').click()
+    // Reconnect on the same thread while that last read is still pending.
     await page.evaluate(() => {
       window.showOpenFilePicker = async () => [{ getFile:() => new Promise(resolve => { window.finishRead=resolve }) }]
     })
@@ -273,15 +331,28 @@ async function check() {
       buffer:Buffer.from(JSON.stringify({sessionId:A,status:'ok',quality:{score:82.5},toolCalls:14,
         compactions:1,checkpoints:2,estimatedSavings:4200,cacheExpiresAtMs:Date.now()+10000}))})
     await locator('.quality b').getByText('83').waitFor()
+    assert.match(await field('.headline'), /4.200 geschätzt/)
+    assert.match(await field('.sessionFacts'), /feature\/test.*14 Tool-Aufrufe.*1 Kompaktierung/)
     assert.equal(await field('.cache b'),'79 %')
+    await locator('.toggle').click()
+    await page.setViewportSize({width:684,height:680})
+    if (process.env.GPT_UI_SHOTS) {
+      await page.locator(root).screenshot({path:path.join(temp,'standard.png')})
+      await locator('.cache').click()
+      await page.locator(root).screenshot({path:path.join(temp,'cache.png')})
+      await locator('.cache').click()
+    }
+    await locator('.toggle').click()
     assert.match(await field('dl'), /feature\/test/)
     assert.equal(await page.locator('body > div > textarea').inputValue(), 'Eingabe bleibt unverändert')
-    for (const width of [910,525,395,320]) {
+    for (const width of [910,684,525,395,320]) {
       await page.setViewportSize({width,height:680})
       const top = await page.locator(root).boundingBox()
       const prompt = await page.locator('body > div > textarea').boundingBox()
       assert.ok(top.y + top.height <= prompt.y)
       assert.ok(await locator('header').first().evaluate(h => h.scrollWidth <= h.clientWidth))
+      assert.ok(await locator('.cache b').isVisible())
+      assert.ok(await locator('.quality .label').isVisible())
       if (process.env.GPT_UI_SHOTS) {
         await page.locator(root).screenshot({path:path.join(temp,'band-'+width+'.png')})
         console.log('Testbild', temp, width)
@@ -306,6 +377,7 @@ async function check() {
     await page.locator(root+'[data-dark]').waitFor()
     assert.equal(await locator('.pet animate').count(),0)
     await locator('.slim').click()
+    assert.ok(await locator('.headline').isVisible())
     // At 660px a saved compact preference used to hide the whole week
     // gauge even though the number had arrived and was present in the DOM.
     for (const width of [684,525,395,320]) {
@@ -328,6 +400,8 @@ async function check() {
       await page.locator(root).screenshot({path:path.join(temp,'compact.png')})
     }
     await locator('.quality').click()
+    assert.match(await field('.factBody'),/keine aktuelle Bewertung/)
+    await locator('.assessment').click()
     await locator('.live .connect').waitFor()
     assert.ok(await locator('.live .connect').evaluate(el => el.matches(':focus') &&
       el.getBoundingClientRect().bottom <= innerHeight))
@@ -337,15 +411,29 @@ async function check() {
       primary:{windowDurationMins:300,usedPercent:9},secondary:{windowDurationMins:10080,usedPercent:25}}})
     for (const width of [684,320]) {
       await page.setViewportSize({width,height:680})
-      for (const label of ['.week','.five']) {
+      for (const label of ['.week','.five','.cache','.context','.quality']) {
         assert.ok(await locator(label+' b').isVisible())
         assert.ok(await locator(label+' .label').isVisible())
+        assert.ok(await locator(label).evaluate(el => {
+          const b = el.getBoundingClientRect(), parent = el.closest('header').getBoundingClientRect()
+          return b.left >= parent.left && b.right <= parent.right
+        }))
       }
     }
+    await send('account/rateLimits/updated',{rateLimits:{limitId:'codex',
+      secondary:{windowDurationMins:10080,usedPercent:93}}})
+    await page.setViewportSize({width:684,height:680})
+    await locator('.toggle').click()
+    assert.ok(await locator('.headline').isVisible())
+    assert.match(await field('.headline'), /Wochenlimit zu 93 %/)
+    await locator('.week').click()
+    assert.match(await field('.factBody'), /7 %.*unbekannt/)
+    if (process.env.GPT_UI_SHOTS) await page.locator(root).screenshot({path:path.join(temp,'week.png')})
     await send('item/completed',{threadId:B,turnId:'one',item:{type:'contextCompaction'}})
     assert.equal(await field('.context b'),'–')
     await send('account/updated',{})
     assert.equal(await field('.week b'),'–')
+    assert.ok(await locator('#explanation').isHidden())
     assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k =>
       k.startsWith('token-optimizer.gpt-ui.history.v1.'))),[])
     await page.locator(portal).evaluate(n => n.replaceWith(n.cloneNode(false)))

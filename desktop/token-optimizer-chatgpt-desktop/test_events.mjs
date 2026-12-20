@@ -67,6 +67,134 @@ test('Parallel threads separate usage, metadata, work state and user text', () =
   assert.ok(!JSON.stringify(sessions.snapshot(B)).includes(secret))
 })
 
+test('Read and resume replies fill in only thread age and branch, preserving existing live data', () => {
+  const sessions = new Sessions()
+  const thread = {id:A,createdAt:now / 1000 - 20,updatedAt:now / 1000,status:{type:'idle'},
+    gitInfo:{branch:'feature/session',url:'private'},preview:'private',turns:[{text:'private'}]}
+  const reply = (method, t, patches) => ({...message(),data:{type:'mcp-response',hostId:'local',
+    requestMethod:method,message:{id:5,result:{thread:t},...patches}}})
+  sessions.receive(tokens(A),owner,now-30)
+  for (const bad of [reply('thread/list',thread),reply('thread/read',thread,{error:{}}),
+    reply('thread/read',{...thread,id:'invalid'}),reply('thread/resume',{...thread,createdAt:now / 1000 + 1}),
+    reply(undefined,{...thread,turns:undefined}),reply(undefined,{...thread,status:null})]) {
+    assert.equal(sessions.receive(bad,owner,now),false)
+  }
+  assert.ok(sessions.receive(reply(undefined,thread),owner,now))
+  assert.ok(sessions.receive(reply('thread/resume',{...thread,gitInfo:{branch:'wrong'}}),owner,now))
+  const snap = sessions.snapshot(A)
+  assert.equal(snap.startedAtMs,now - 20_000)
+  assert.equal(snap.branch,'feature/session')
+  assert.equal(snap.lastEventAtMs,now-30)
+  assert.equal(snap.totalTokens,10000)
+  assert.equal(sessions.snapshot(B).branch,undefined)
+  assert.ok(!JSON.stringify(snap).includes('private'))
+})
+
+test('Desktop pose reducer follows concurrent activities, not message content, preserving dwell times', () => {
+  const sessions = new Sessions()
+  const send = (method,params,t) => sessions.receive(message(method,{threadId:A,...params}),owner,now+t)
+  const pose = t => sessions.pose(A,now+t)
+  const start = (type,id,t,data={}) => send('item/started',{turnId:'one',item:{type,id,...data}},t)
+  const end = (type,id,t) => send('item/completed',{turnId:'one',item:{type,id}},t)
+  send('thread/started',{thread:{id:A,status:{type:'idle'}}},0)
+  assert.equal(pose(100),'wake')
+  assert.equal(pose(2100),'idle')
+  send('turn/started',{turn:{id:'one',status:'inProgress'}},2500)
+  assert.equal(pose(2500),'think')
+  assert.ok(start('commandExecution','a',2550,{commandActions:[{type:'search',query:'private'}]}))
+  assert.equal(pose(3000),'think')
+  assert.equal(pose(4200),'read')
+  assert.ok(start('collabAgentToolCall','b',4300))
+  assert.equal(pose(6000),'lift')
+  assert.ok(end('collabAgentToolCall','b',6100))
+  assert.equal(pose(7800),'read')
+  assert.ok(start('fileChange','c',8000))
+  assert.equal(pose(10000),'type')
+  assert.ok(end('commandExecution','a',10100))
+  assert.equal(pose(12000),'type')
+  assert.ok(end('fileChange','c',12050))
+  assert.ok(start('agentMessage','d',12200,{text:'private'}))
+  assert.equal(pose(14000),'write')
+  assert.ok(end('agentMessage','d',14100))
+  assert.equal(pose(15800),'think')
+  assert.equal(start('userMessage','x',15801),false)
+  assert.equal(start('agentMessage','d',15802),false)
+  assert.equal(sessions.pose(B,now+15802),'idle')
+  const snap = sessions.snapshot(A,null,null,now+15802)
+  assert.equal(snap.toolCalls,3)
+  assert.ok(!JSON.stringify(snap).includes('private'))
+  assert.ok(start('contextCompaction','compaction',16000))
+  assert.equal(pose(16000),'compact')
+  assert.ok(send('thread/compacted',{turnId:'one'},16100))
+  assert.equal(end('contextCompaction','compaction',16110),false)
+  assert.equal(pose(16110),'think')
+  assert.ok(send('turn/completed',{turn:{id:'one',status:'completed'}},17500))
+  assert.equal(pose(17600),'done')
+  assert.equal(pose(20000),'idle')
+  assert.equal(pose(617500),'sleep')
+})
+
+test('Waiting flags are idempotent and clear on status changes, completion and account switch', () => {
+  const sessions = new Sessions()
+  const set = (status,t) => sessions.receive(message('thread/status/changed',{threadId:A,status}),owner,now+t)
+  const snap = t => sessions.snapshot(A,null,null,now+t)
+  for (const type of ['waitingOnApproval','waitingOnUserInput']) {
+    assert.ok(set({type:'active',activeFlags:[type]},1))
+    assert.ok(set({type:'active',activeFlags:[type]},2))
+    assert.equal(snap(3).pose,'ask')
+    assert.ok(set({type:'active',activeFlags:[]},4))
+    assert.equal(snap(5).pose,'think')
+  }
+  const flags = ['waitingOnApproval','waitingOnUserInput']
+  assert.ok(set({type:'active',activeFlags:flags},6))
+  assert.equal(snap(6).waitingOn,'approval')
+  assert.ok(set({type:'active',activeFlags:[flags[1]]},7))
+  assert.equal(snap(7).waitingOn,'input')
+  for (const bad of [null,{type:'active'},{type:'active',activeFlags:['fake']},{type:'untrusted'}]) {
+    assert.equal(set(bad,8),false)
+    assert.equal(snap(9).waitingOn,'input')
+  }
+  assert.equal(sessions.snapshot(B).waitingOn,undefined)
+  assert.ok(set({type:'idle'},10))
+  assert.equal(snap(10).waitingOn,null)
+  assert.equal(snap(10).pose,'idle')
+  assert.ok(set({type:'active',activeFlags:flags},11))
+  sessions.receive(message('turn/completed',{threadId:A,turn:{id:'t',status:'failed'}}),owner,now+12)
+  assert.equal(snap(12).waitingOn,null)
+  assert.equal(snap(12).pose,'error')
+  assert.equal(snap(4012).pose,'idle')
+  assert.ok(set({type:'active',activeFlags:flags},4020))
+  sessions.receive(message('account/updated',{}),owner,now+4021)
+  assert.equal(snap(4021).pose,'idle')
+  assert.equal(snap(4021).waitingOn,undefined)
+})
+
+test('Switched turns reject late completions, compactions, starts and old token reports', () => {
+  const sessions = new Sessions()
+  const send = (method,params,t) => sessions.receive(message(method,{threadId:A,...params}),owner,now+t)
+  const turn = {id:'turn-1',startedAt:now/1000}
+  assert.ok(send('turn/started',{turn},0))
+  sessions.receive(tokens(A),owner,now+1)
+  assert.ok(send('turn/completed',{turn:{...turn,status:'interrupted'}},100))
+  assert.equal(sessions.pose(A,now+100),'stop')
+  assert.ok(send('turn/started',{turn:{id:'next',startedAt:now/1000+1}},1000))
+  assert.equal(sessions.pose(A,now+1000),'think')
+  assert.equal(send('turn/completed',{turn},1001),false)
+  assert.equal(send('turn/completed',{},1002),false)
+  assert.equal(send('turn/started',{turn},1003),false)
+  assert.equal(send('turn/started',{turn:{...turn,id:'earlier'}},1004),false)
+  assert.equal(send('turn/started',{turn:{id:'future',startedAt:now/1000+3600}},1004),false)
+  assert.equal(send('turn/completed',{turn:{id:'next',status:'inProgress'}},1004),false)
+  assert.equal(send('thread/compacted',{turnId:turn.id},1005),false)
+  assert.equal(send('item/completed',{turnId:turn.id,item:{id:'old',type:'fileChange'}},1006),false)
+  assert.equal(sessions.receive(tokens(A,9999),owner,now+1007),false)
+  const snap = sessions.snapshot(A,null,null,now+1008)
+  assert.equal(snap.working,true)
+  assert.equal(snap.contextTokens,1250)
+  assert.equal(snap.toolCalls,undefined)
+  assert.equal(snap.pose,'think')
+})
+
 test('Token updates never substitute cumulative totals for missing or invalid context', () => {
   const sessions = new Sessions()
   assert.equal(sessions.receive(message('thread/tokenUsage/updated', {threadId:A}), owner), false)
@@ -216,6 +344,59 @@ test('Stored numbers never restore limits, tools or stale fill after a compactio
 })
 
 const launch = [createHash('sha256').update(A).digest('hex'),1250,5000,10000,now,84,'A','astra-proxy']
+const watched = {sessionId:A,status:'ok',contextTokens:1250,contextWindow:5000,totalTokens:10000,
+  quality:{score:78,grade:'B',observedAtMs:now,checkedAtMs:now+5}}
+
+test('A watched score never replaces token data and requires a fresh check and matching sample', () => {
+  const sessions = new Sessions()
+  const read = (file=watched, time=now+5) => sessions.snapshot(A,file,null,time)
+  const snap = read({...watched,branch:'should-never-be-shown',inputTokens:12345,
+    lastEventAtMs:now+5,week:{percentUsed:20}})
+  assert.equal(snap.quality.score,78)
+  for (const key of ['week','totalTokens','contextTokens','contextWindow','inputTokens','branch','lastEventAtMs']) {
+    assert.equal(snap[key],undefined)
+  }
+  assert.equal(read(watched,now+4).quality,null)
+  assert.equal(read(watched,now+30004).quality.checkedAtMs,now+5)
+  assert.equal(read(watched,now+30005).quality,null)
+  assert.equal(read({...watched,status:'partial'}).quality,null)
+  assert.equal(read({...watched,status:'partial',quality:null}).quality,null)
+  sessions.receive(tokens(A),owner,now+1)
+  for (const key of ['contextTokens','contextWindow','totalTokens']) {
+    const mismatch = read({...watched,[key]:watched[key]+1,lastEventAtMs:now+5})
+    assert.equal(mismatch.quality,null)
+    assert.equal(mismatch[key],watched[key])
+  }
+  assert.equal(read().quality.score,78)
+  assert.equal(sessions.snapshot(A,watched,{sessionId:A,observedAtMs:now+2,contextTokens:null},now+5).quality,null)
+  sessions.receive(message('thread/compacted',{threadId:A,turnId:'one'}),owner,now+2)
+  assert.equal(read().quality,null)
+  sessions.receive(tokens(A),owner,now+3)
+  assert.equal(read().quality,null)
+  assert.equal(read({...watched,quality:{...watched.quality,observedAtMs:now+4}}).quality.score,78)
+})
+
+test('Detaching a valid import cannot bring back launch quality, even mid-digest', async () => {
+  for (const midDigest of [false,true]) {
+    const sessions = new Sessions()
+    sessions.initializeQuality(launch, now)
+    const pending = sessions.matchQuality(A)
+    if (!midDigest) assert.ok(await pending)
+    assert.equal(sessions.snapshot(A,watched,null,now+5).quality.score,78)
+    await pending
+    assert.equal(sessions.snapshot(A).quality,undefined)
+    assert.equal(await sessions.matchQuality(A),false)
+  }
+  const sessions = new Sessions()
+  sessions.initializeQuality(launch, now)
+  sessions.snapshot(B,{...watched,sessionId:B})
+  sessions.snapshot(A,{...watched,status:'missing'})
+  assert.ok(await sessions.matchQuality(A))
+  assert.equal(sessions.snapshot(A).quality.score,84)
+  sessions.snapshot(A,{sessionId:A,status:'partial',quality:null})
+  assert.equal(sessions.snapshot(A).quality,undefined)
+})
+
 test('Launch quality matches only the approved active thread, never the home view or another chat', async () => {
   const sessions = new Sessions()
   assert.ok(sessions.initializeQuality(launch, now))

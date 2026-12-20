@@ -99,7 +99,7 @@ def _stop(proc):
     proc.wait()
 
 
-def read_limits(cmd, env, timeout=8):
+def read_limits(cmd, env, timeout=8, *, while_ready=None):
     """Return only Codex quota windows, or None. Never inherit a default profile."""
     if not isinstance(cmd, (list, tuple)) or not cmd or env is None:
         return None
@@ -110,7 +110,12 @@ def read_limits(cmd, env, timeout=8):
         with subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True) as proc:
             try:
-                return _exchange(proc, deadline)
+                result = _exchange(proc, deadline)
+                # Optional local check while the profile owner still holds
+                # its index open. Never pass the reply or process to it.
+                if result and while_ready is not None:
+                    while_ready()
+                return result
             finally:
                 _stop(proc)
     except (OSError, ValueError, TypeError, RecursionError, OverflowError, subprocess.SubprocessError):

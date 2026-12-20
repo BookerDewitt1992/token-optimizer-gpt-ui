@@ -59,13 +59,23 @@
       const rect = band.host.getBoundingClientRect()
       assert(rect.height > 0 && rect.bottom <= input.getBoundingClientRect().top)
       assert(ui.querySelector('header').scrollWidth <= width)
-      for (const selector of ['.week b','.week .label']) {
+      for (const selector of ['.week b','.week .label','.cache b','.cache .label','.quality .label','.context b']) {
         const gauge = ui.querySelector(selector).getBoundingClientRect()
         assert(gauge.width > 0 && gauge.height > 0 && gauge.right <= rect.right)
       }
     }
     ui.querySelector('.slim').click()
+    assert(ui.querySelector('.headline').textContent.includes('99.000 Token gesamt'))
+    ui.querySelector('.week').click()
+    assert(ui.querySelector('.factBody').textContent.includes('verbleiben'))
+    ui.querySelector('.context').click()
+    assert(ui.querySelector('.factBody').textContent.includes('5.000 von 10.000'))
+    assert(ui.querySelectorAll('.mark[aria-expanded=true]').length === 1)
+    ui.querySelector('.cache').click()
+    assert(ui.querySelector('.factNote').textContent.includes('Ablaufzeit'))
     ui.querySelector('.quality').click()
+    assert(ui.querySelector('#fact-title').textContent.includes('Kontextqualität'))
+    ui.querySelector('.assessment').click()
     assert(ui.activeElement === ui.querySelector('.live .connect'))
     ui.querySelector('.close').click()
     ui.querySelector('.dashboard').click()

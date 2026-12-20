@@ -12,7 +12,7 @@ function rememberLive(id) {
 const dark = matchMedia('(prefers-color-scheme: dark)')
 const still = matchMedia('(prefers-reduced-motion: reduce)')
 const pct = n => Number.isFinite(n) && n >= 0 ? Math.round(n) + ' %' : dash
-const amount = n => count(n) != null ? tokens(n) : dash
+const amount = exactTokens
 const time = n => Number.isFinite(n) && n > 0 && n < 253402300800000
   ? new Date(n).toLocaleString('de-DE', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : dash
 
@@ -57,24 +57,34 @@ function mount({ parent, chat, home, id }) {
   const $ = sel => root.querySelector(sel)
   const opts = prefs()
   const labels = { context:'Kontext', quality:'Qualität', five:'5 Std.', week:'Woche', cache:'Cache-Treffer' }
-  const marksHtml = Object.entries(labels).map(([key,label]) => {
-    const action = key === 'quality' && id
-    const tag = action ? 'button' : 'span'
-    return `<${tag} class="mark ${key}" data-mark="${key}"${action ? ' type="button" aria-haspopup="dialog"' : ''}>
-      <i></i><b></b><span class="label">${label}</span></${tag}>`
-  }).join('')
+  const marksHtml = Object.entries(labels).map(([key,label]) =>
+    `<button class="mark ${key}" data-mark="${key}" type="button" aria-controls="explanation" aria-expanded="false">
+      <i></i><b></b><span class="label">${key === 'cache' ? 'Cache' : label}</span></button>`).join('')
   const fields = ['Kontextfenster','Qualität','5 Std. · Reset','Woche · Reset','Token gesamt','Eingabe',
     'Ausgabe','Cache-Treffer¹','Branch beim Start','Sitzungsalter','Tool-Aufrufe','Kompaktierungen',
     'Checkpoints','Letzter Checkpoint','Gespart · gemessen','Gespart · geschätzt','Cache-Ablauf','Letztes Ereignis',
     'Neue Eingabetoken','Ausgabe · Reasoning²','Kontextbelastung']
   // Static template only. All data from events and files is assigned as text.
-  root.innerHTML = `<style>${css}</style><section aria-label="Token Optimizer">
-    <header><span class="pet"></span>
-    ${marksHtml}
-    <nav><button type="button" class="dashboard" title="Lokales Codex-Dashboard öffnen">${chat ? "Codex-Dashboard" : "Dashboard"}</button>
+  root.innerHTML = `<style>${css}</style><section aria-label="Token Optimizer" lang="de">
+    <header><span class="pet" aria-hidden="true"></span>
+    <div class="headline"><strong></strong><span></span></div>
+    <nav><button type="button" class="dashboard" title="Lokales Codex-Dashboard öffnen" aria-haspopup="dialog">
+      <svg viewBox="0 0 16 16" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor"
+        stroke-width="1.5" stroke-linecap="round"><path d="M2 14h12M3.5 11V7M8 11V2M12.5 11V5"/></svg>
+      ${chat ? "Codex-Dashboard" : "Dashboard"}</button>
     <button type="button" class="toggle" aria-controls="details" aria-label="Details und Einstellungen" title="Details und Einstellungen"></button></nav>
-    </header><div class="details" id="details" hidden>
+    <div class="marks">${marksHtml}</div></header>
+    <div id="explanation" role="region" aria-labelledby="fact-title" hidden>
+      <button type="button" class="dismissFact" aria-label="Erklärung schließen">×</button>
+      <strong id="fact-title"></strong>
+      <p class="factBody"></p><small class="factNote"></small>
+      <button type="button" class="assessment" aria-haspopup="dialog">Zur Qualitätsbewertung</button>
+      <button type="button" class="compactCopy">/compact kopieren</button>
+      <small role="status" class="compactNote"></small>
+    </div>
+    <div class="details" id="details" hidden>
       <div class="tip" role="status"></div>
+      <div class="sessionFacts" hidden></div>
       <div class="controls"><button type="button" class="slim">Kompakt</button>
       <button type="button" class="motion">Animation</button>
       <button type="button" class="bind">Messdatei verbinden</button>
@@ -128,7 +138,8 @@ function mount({ parent, chat, home, id }) {
     }
   }
   $('.dashboard').onclick = () => { dialog.showModal(); showTab(!!id) }
-  if (id) $('.quality').onclick = () => {
+  $('.assessment').onclick = () => {
+    if (!id) return
     dialog.showModal()
     showTab(true)
     liveView.connect.focus()
@@ -148,7 +159,7 @@ function mount({ parent, chat, home, id }) {
   let previousPose, file, handle, watching, weeklyGauge, revision = 0, checking = false, reload = false
   let qualityVisible = false
   let startupVisible = false
-  let expires = 0
+  let expires = 0, gradeTimer
   function clearHandoff(message = '') {
     expires = 0
     $('.review').hidden = true
@@ -192,6 +203,73 @@ function mount({ parent, chat, home, id }) {
   let note = ''
   const rows = [...root.querySelectorAll('.details dd')]
   const marks = [...root.querySelectorAll('.mark')]
+  let selected = null
+  function chooseFact(el, restoreFocus = false) {
+    selected?.setAttribute('aria-expanded', 'false')
+    if (restoreFocus) selected?.focus({preventScroll:true})
+    selected = el
+    selected?.setAttribute('aria-expanded', 'true')
+    $('.compactNote').textContent = ''
+    $('#explanation').hidden = !selected
+  }
+  for (const mark of marks) mark.onclick = () => {
+    chooseFact(selected === mark ? null : mark)
+    draw()
+  }
+  $('.dismissFact').onclick = () => chooseFact(null, true)
+  $('section').addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !selected || e.isComposing) return
+    e.stopPropagation()
+    e.preventDefault()
+    chooseFact(null, true)
+  })
+  $('.compactCopy').onclick = async () => {
+    if (!id || !host.isConnected || target()?.id !== id || selected !== $('.context')) return
+    let message = 'Kopiert. Führe /compact bei Bedarf selbst im Chat aus.'
+    try { await navigator.clipboard.writeText('/compact') }
+    catch { message = 'Kopieren fehlgeschlagen. Tippe bei Bedarf /compact im Chat ein.' }
+    if (host.isConnected && selected === $('.context')) $('.compactNote').textContent = message
+  }
+  function explain(s, { parts, score, gradeLabel, five, week, now }) {
+    const key = selected.dataset.mark
+    const quota = key === 'five' ? five : week
+    const value = selected.querySelector('b').textContent
+    const local = !id ? (chat ? 'Dieser Chat hat keine lokalen Codex-Messwerte.'
+      : 'Öffne einen lokalen Codex-Chat für diese Messung.') : ''
+    let title = labels[key], body, detail = ''
+    switch (key) {
+      case 'context':
+        title = 'Kontextfenster'
+        body = local || (s.contextPercent == null ? 'Aktuelle Belegung unbekannt.'
+          : exactTokens(s.contextTokens) + ' von ' + exactTokens(s.contextWindow) +
+            ' Token im letzten Aufruf. Belastung ' + parts.pressure.toLowerCase() + '.')
+        if (id) detail = 'Mit /compact fasst Codex den bisherigen Verlauf zusammen. Das kann Details kosten und Token verbrauchen. Sichere wichtige Entscheidungen vorher.'
+        break
+      case 'quality':
+        title = 'Kontextqualität'
+        body = local || (score == null ? 'Für diesen Kontext liegt noch keine aktuelle Bewertung vor.'
+          : gradeLabel + ' von 100 Punkten für die Ressourcennutzung des Kontexts.' +
+            (s.quality.startup ? ' Beim Start ermittelt.' : ''))
+        if (id) detail = (s.quality?.curve ? '≈ Schätzung mit der für Astra unkalibrierten GPT-5.5-Vergleichskurve. ' : '') +
+          'Die Note sagt nichts über die Richtigkeit der Antworten aus.'
+        break
+      case 'cache':
+        body = local || (parts.hitRate == null ? 'Keine auswertbaren Eingabetoken.'
+          : exactTokens(s.cachedInputTokens) + ' von ' + exactTokens(s.inputTokens) +
+            ' Eingabetoken wurden wiederverwendet. ' + exactTokens(parts.fresh) + ' waren neu.')
+        if (id) detail = 'Codex meldet keine verlässliche Ablaufzeit. Die Trefferquote beschreibt die bisherige Nutzung.'
+        break
+      default:
+        title = key === 'five' ? '5-Stunden-Limit' : 'Wochenlimit'
+        body = chat ? local : quotaInfo(quota, now, time(quota?.resetsAtMs))
+        if (quota) detail = 'Die Leiste zeigt den verbrauchten Anteil für das gesamte Konto.'
+    }
+    $('#fact-title').textContent = title + (value === dash ? '' : ' · ' + value)
+    $('.factBody').textContent = body
+    $('.factNote').textContent = detail
+    $('.assessment').hidden = key !== 'quality' || !id
+    $('.compactCopy').hidden = key !== 'context' || !id || !navigator.clipboard?.writeText
+  }
   function mark(index, value, fill, info, grade, positive = false) {
     const el = marks[index]
     const known = Number.isFinite(fill) && fill >= 0
@@ -202,21 +280,32 @@ function mount({ parent, chat, home, id }) {
     el.querySelector('b').textContent = value
     if (grade) el.querySelector('i').textContent = grade
     el.title = labels[el.dataset.mark] + ' · ' + info
-    el.setAttribute('aria-label', el.title)
+    el.setAttribute('aria-label', labels[el.dataset.mark] + ' ' + value + ' · Erklärung')
   }
   function draw() {
     const now = Date.now()
-    const s = home ? sessions.accountLimits() : sessions.snapshot(id, file, usageHistory.read(id, now))
+    const s = home ? sessions.accountLimits() : sessions.snapshot(id, file, usageHistory.read(id, now), now)
+    clearTimeout(gradeTimer)
+    if (s.quality?.checkedAtMs) {
+      // Even if a file read hangs, a lost publisher cannot keep its score.
+      gradeTimer = setTimeout(draw, s.quality.checkedAtMs + 30_000 - now)
+    }
     const parts = breakdown(s)
     if (expires && now >= expires) clearHandoff('Übergabe abgelaufen.')
     const week = visibleLimit(s.week, now, 10080)
     const five = visibleLimit(s.fiveHour, now, 300)
     // A weekly-only account has no 300-minute gauge to render.
     $('.five').hidden = rows[2].parentElement.hidden = !five
+    if (selected?.hidden) chooseFact(null)
     const raw = s.quality?.score
     const score = Number.isFinite(raw) && raw >= 0 && raw <= 100 ? Math.round(raw) : null
     const proxy = s.quality?.curve
     const gradeLabel = score == null ? dash : (proxy ? '≈ ' : '') + score
+    const headline = bandHeadline(s, { chat, home, id, five, week, score })
+    $('.headline').dataset.tone = headline.tone
+    $('.headline').toggleAttribute('data-savings', !!sessionSavings(s))
+    $('.headline strong').textContent = headline.title
+    $('.headline span').textContent = headline.detail
     const cache = s.cacheExpiresAtMs > now ? clock((s.cacheExpiresAtMs - now) / 1000) : dash
     const context = amount(s.contextTokens) + ' / ' + amount(s.contextWindow)
     const branch = text(s.branch) || dash
@@ -242,36 +331,49 @@ function mount({ parent, chat, home, id }) {
       (!html.classList.contains('light') && html.dataset.theme !== 'light' && dark.matches)
     host.toggleAttribute('data-dark', isDark)
     host.toggleAttribute('data-compact', !!opts.slim)
-    const pose = s.working ? 'type' : s.contextPercent >= 90 ? 'lift' : 'idle'
+    if (selected) explain(s, {parts, score, gradeLabel, five, week, now})
+    const pose = s.pose ?? 'idle'
     const animate = !still.matches && !opts.still
-    const mood = s.contextPercent >= 90 ? 'panic' : s.contextPercent >= 75 ? 'worried' : 'calm'
+    const mood = headline.tone === 'bad' || s.contextPercent >= 90 ? 'panic'
+      : headline.tone === 'warn' || s.contextPercent >= 75 ? 'worried' : 'calm'
     const key = pose + mood + isDark + animate
     if (previousPose !== key) {
       previousPose = key
-      $('.pet').innerHTML = clawdSvg(pose, mood, { animate, palette:isDark ? DARK : LIGHT })
+      $('.pet').dataset.pose = pose
+      $('.pet').innerHTML = clawdSvg(pose, mood, { animate, fadeIn:false, palette:isDark ? DARK : LIGHT })
     }
     const values = [context,gradeLabel,reset(five),reset(week),amount(s.totalTokens),amount(s.inputTokens),
       amount(s.outputTokens),amount(s.cachedInputTokens),branch,age,count(s.toolCalls),count(s.compactions),
       count(s.checkpoints),time(s.checkpointAtMs),amount(s.measuredSavings),amount(s.estimatedSavings),cache,time(s.lastEventAtMs),
       amount(parts.fresh),amount(s.reasoningOutputTokens),parts.pressure]
     rows.forEach((row,i) => { row.textContent = values[i] ?? dash })
+    const summary = [
+      branch !== dash && branch, age !== dash && age,
+      count(s.toolCalls) != null && exactTokens(s.toolCalls) + (s.toolCalls === 1 ? ' Tool-Aufruf' : ' Tool-Aufrufe'),
+      count(s.compactions) != null && exactTokens(s.compactions) + (s.compactions === 1 ? ' Kompaktierung' : ' Kompaktierungen'),
+      s.checkpointAtMs && 'Checkpoint ' + time(s.checkpointAtMs)
+    ].filter(Boolean)
+    $('.sessionFacts').hidden = !summary.length
+    $('.sessionFacts').textContent = summary.join('  ·  ')
     $('.tip').textContent = chat ? 'ChatGPT-Chat · Keine lokalen Codex-Messdaten für diesen Chat.'
       : home ? 'Neuer Codex-Chat · Messwerte erscheinen, sobald für diesen Chat Daten vorliegen.'
       : !id ? 'Keine eindeutige lokale Thread-ID.'
       : s.contextPercent >= 85 ? 'Kontext fast voll. Vor /compact einen Checkpoint prüfen. Kompaktierung kann Tokens verbrauchen.'
-      : score !== null && score < 55 ? 'Niedrige Kontextqualität. Ursachen im Dashboard prüfen.'
+      : score !== null && score < 70 ? 'Niedrige Kontextqualität. Bewertung im Dashboard prüfen.'
       : s.working ? 'Codex arbeitet.' : s.rememberedAtMs ? 'Gespeicherter Tokenstand'
       : s.lastEventAtMs ? 'Lokale Codex-Sitzung' : 'Warte auf Messdaten für diesen Thread.'
     $('.bind').hidden = !id
     $('.bind').textContent = file ? 'Messdatei trennen' : 'Messdatei verbinden'
     $('.remember').hidden = $('.privacy').hidden = !id
     $('.remember').setAttribute('aria-pressed', usageHistory.enabled())
+    const fileStatus = file?.quality?.checkedAtMs != null && !s.quality
+      ? 'Keine aktuelle Bewertung. Prüfe die laufende Messung und die Verbindung zur Datei.' : note
     $('.note').textContent = [s.quality?.startup ? 'Kontextqualität beim Start lokal ermittelt.' : '',
       proxy ? '≈ Kontextqualität mit unkalibrierter GPT-5.5-Vergleichskurve geschätzt.' : '',
       s.rememberedAtMs ? 'Gespeicherte Tokenwerte vom ' + time(s.rememberedAtMs) + '.' : '',
-      note || (!id ? '' : 'Tool-Aufrufe und Kompaktierungen ab Beobachtungsbeginn. Optional eine passende Messdatei auswählen.')].filter(Boolean).join(' ')
+      fileStatus || (!id ? '' : 'Tool-Aufrufe und Kompaktierungen ab Beobachtungsbeginn. Optional eine passende Messdatei auswählen.')].filter(Boolean).join(' ')
     if (liveView && !liveView.node.hidden) liveView.update(s, {
-      parts, five, week, age, branch, score, fileStatus:note, fileLabel:$('.bind').textContent
+      parts, five, week, age, branch, score, fileStatus, fileLabel:$('.bind').textContent
     })
     const showingQuality = !!liveView && !liveView.node.hidden && score !== null
     if (showingQuality && !qualityVisible) console.info('token-optimizer: quality in dashboard')
@@ -313,7 +415,7 @@ function mount({ parent, chat, home, id }) {
     revision++
     watching?.disconnect()
     watching = file = handle = null
-    reload = false
+    checking = reload = false
     note = ''
   }
   async function loadFile(picked, version) {
@@ -335,18 +437,24 @@ function mount({ parent, chat, home, id }) {
       file = data
       note = (handle ? 'Lokale Messdatei · ' : 'Einmalig eingelesene Messdatei · ') + time(current.lastModified)
       if (data.status === 'partial') note += ' · Daten unvollständig'
+      if (data.quality?.checkedAtMs != null && !handle) note += ' · Ohne Dateiverbindung verfällt die Note nach 30 Sekunden.'
     } catch {
       if (revision === version && !reload) {
         forget()
         console.info('token-optimizer: measurement rejected')
         note = 'Messdatei fehlt, ist ungültig oder gehört zu einem anderen Thread.'
+        if (host.isConnected) draw()
       }
     } finally {
-      checking = false
-      if (reload && handle) {
-        reload = false
-        void loadFile(null, revision)
-      } else if (host.isConnected) draw()
+      // Reconnecting must not wait on a stalled read. Only the current
+      // generation may release its lock or start a coalesced read.
+      if (revision === version) {
+        checking = false
+        if (reload && handle) {
+          reload = false
+          void loadFile(null, revision)
+        } else if (host.isConnected) draw()
+      }
     }
   }
   $('.metrics').onchange = e => {
@@ -356,7 +464,7 @@ function mount({ parent, chat, home, id }) {
   async function bindMeasurement() {
     if (!id || !host.isConnected) return
     if (file) { forget(); draw(); return }
-    if (checking) return
+    if (checking) forget()
     if (!window.showOpenFilePicker) return $('.metrics').click()
     const version = ++revision
     try {
@@ -365,8 +473,9 @@ function mount({ parent, chat, home, id }) {
       handle = picked
       await loadFile(null, version)
       if (version !== revision || !window.FileSystemObserver) return
-      watching = new FileSystemObserver(() => loadFile(null, version))
-      await watching.observe(handle)
+      const observer = watching = new FileSystemObserver(() => loadFile(null, version))
+      await observer.observe(handle)
+      if (version !== revision) observer.disconnect()
     } catch (e) {
       if (revision !== version) return
       watching?.disconnect()
@@ -380,6 +489,15 @@ function mount({ parent, chat, home, id }) {
     if (handle && !checking) loadFile(null, revision)
     else draw()
   }, 5000)
+  const poseTimer = id && setInterval(() => {
+    if (!document.hidden && sessions.pose(id) !== $('.pet').dataset.pose) draw()
+  }, 1000)
+  function resumed() {
+    if (document.hidden) return
+    draw()
+    if (handle && !checking) void loadFile(null, revision)
+  }
+  document.addEventListener('visibilitychange', resumed)
   if (chat) parent.prepend(host)
   else parent.append(host)
   rememberLive(id)
@@ -387,6 +505,9 @@ function mount({ parent, chat, home, id }) {
   if (id) sessions.matchQuality(id).then(matched => { if (matched && host.isConnected) draw() })
   return { parent, chat, home, id, host, draw, remove() {
     clearInterval(timer)
+    clearTimeout(gradeTimer)
+    document.removeEventListener('visibilitychange', resumed)
+    if (poseTimer) clearInterval(poseTimer)
     clearHandoff()
     forget()
     closeDashboard()
@@ -466,7 +587,7 @@ function start() {
   window.addEventListener('message', e => {
     if (!sessions.receive(e, window)) return
     if (e.data.type === 'mcp-response') {
-      console.info('token-optimizer: quota reply received')
+      if (e.data.message?.result?.rateLimits) console.info('token-optimizer: quota reply received')
       current?.draw()
       return
     }

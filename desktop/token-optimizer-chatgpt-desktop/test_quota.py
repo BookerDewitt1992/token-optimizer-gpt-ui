@@ -70,14 +70,15 @@ class QuotaTests(unittest.TestCase):
         self.root = Path(work.name)
         (self.root / ".codex").mkdir()
 
-    def invoke(self, mode="normal", timeout=2):
+    def invoke(self, mode="normal", timeout=2, *, while_ready=None):
         env = {"HOME": str(self.root), "CODEX_HOME": str(self.root / ".codex"), "MODE": mode,
                "RESULT": json.dumps({"rateLimits": {"limitId": "codex", "primary": WEEK},
                                      "rateLimitsByLimitId": {"codex": {"primary": FIVE,
                                          "credits": {"private": "private"}}}, "accountId": "private"})}
         captured = io.StringIO()
         with contextlib.redirect_stderr(captured), contextlib.redirect_stdout(captured):
-            result = quota.read_limits([sys.executable, "-I", "-B", "-c", PEER], env, timeout)
+            result = quota.read_limits([sys.executable, "-I", "-B", "-c", PEER], env, timeout,
+                                       while_ready=while_ready)
         self.assertEqual(captured.getvalue(), "")
         self.assertNotIn("private", json.dumps(result))
         pid = int((self.root / "pid").read_text())
@@ -104,6 +105,16 @@ class QuotaTests(unittest.TestCase):
     def test_initialization_failure_no_further_requests(self):
         self.assertIsNone(self.invoke("init-error"))
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+
+    def test_retry_hook_has_no_payload_and_precedes_eof(self):
+        observations = []
+        def check():
+            observations.append((self.root / "eof").exists())
+        self.assertIsNotNone(self.invoke(while_ready=check))
+        self.assertEqual(observations, [False])
+        self.assertTrue((self.root / "eof").exists())
+        self.assertIsNone(self.invoke('error', while_ready=check))
+        self.assertEqual(observations, [False])
 
     def test_partial_line_timeout_and_stubborn_process(self):
         start = time.monotonic()

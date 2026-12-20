@@ -36,7 +36,7 @@ def sandbox(app, online):
     return cmd
 
 
-def read_startup_limits(root):
+def read_startup_limits(root, *, while_ready=None):
     app = root / "image/app"
     if install.sha(app / "resources/codex") != install.PIN["resources/codex"]:
         raise ValueError("Ungeprüfte Codex-Runtime")
@@ -45,7 +45,7 @@ def read_startup_limits(root):
     cmd = sandbox(app, True) + [
         "--ro-bind", str(root / "image"), str(root / "image"),
         "--bind", home, home, "--chdir", home, "/preview/resources/codex", "app-server", "--stdio"]
-    return quota.read_limits(cmd, env)
+    return quota.read_limits(cmd, env, while_ready=while_ready)
 
 
 def startup_quality(root, *, bind=False):
@@ -81,6 +81,25 @@ def startup_quality(root, *, bind=False):
         return sample
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
         return None
+
+
+def startup_values(root, read_quality, read_limits):
+    # The closed profile may have no WAL sidecars. Retry at most once,
+    # while the already requested quota server owns the profile. Never
+    # create any files for SQLite or relax the single-chat checks.
+    quality = startup_quality(root) if read_quality else None
+    limits = None
+
+    def retry():
+        nonlocal quality
+        quality = startup_quality(root)
+
+    if read_limits:
+        if read_quality and quality is None:
+            limits = read_startup_limits(root, while_ready=retry)
+        else:
+            limits = read_startup_limits(root)
+    return quality, limits
 
 
 def ui_status(line):
@@ -139,14 +158,10 @@ def run(root, graphical=False, online=False, probe=False, testdir=None, status_o
     if startup_dir:
         if not graphical or probe or testdir or (read_limits and not online):
             raise ValueError("Startwerte nur in der manuellen Vorschau")
-        # Check the closed profile before spinning up another app-server.
-        # Its shutdown can remove SQLite WAL sidecars used for the identity
-        # check. Do not repair those files or drop the identity check.
+        quality, limits = startup_values(root, read_quality, read_limits)
         if read_quality:
-            quality = startup_quality(root)
             print("Lokale Startbewertung ermittelt" if quality else "Keine eindeutige Startbewertung", flush=True)
         if read_limits:
-            limits = read_startup_limits(root)
             print("Startkontingent empfangen" if limits else "Kein Startkontingent verfügbar", flush=True)
     if testdir:
         if graphical or online:

@@ -140,7 +140,7 @@ class PreviewStatus(unittest.TestCase):
                 patch.object(lab, "PIN", {}), patch.object(lab.renderer, "assets", return_value={}), \
                 patch.object(lab.renderer, "verify"), patch.object(sys, "stdout", io.StringIO()), \
                 patch.object(smoke, "startup_quality", side_effect=lambda root: order.append("quality")), \
-                patch.object(smoke, "read_startup_limits", side_effect=lambda root: order.append("limits")), \
+                patch.object(smoke, "read_startup_limits", side_effect=lambda root, **kw: order.append("limits")), \
                 patch.object(smoke, "sandbox", side_effect=RuntimeError("stop before launch")):
             for enabled in (False, True):
                 order.clear()
@@ -148,6 +148,35 @@ class PreviewStatus(unittest.TestCase):
                     smoke.run(Path("/unused"), True, True, startup_dir="/unused",
                               read_quality=enabled, read_limits=True)
                 self.assertEqual(order, ["quality","limits"] if enabled else ["limits"])
+
+    def test_quality_retry_only_during_an_already_authorized_quota_read(self):
+        order = []
+        root = Path('/unused')
+        with patch.object(smoke, 'read_startup_limits', return_value=None) as read, \
+                patch.object(smoke, 'startup_quality', return_value={'verified':True}) as score:
+            self.assertEqual(smoke.startup_values(root, True, True), ({'verified':True}, None))
+            read.assert_called_once_with(root)
+            score.assert_called_once_with(root)
+
+        def quota(root, *, while_ready):
+            order.append('open')
+            while_ready()
+            order.append('close')
+            return {'week':{}}
+
+        for outcome in (None, {'verified':True}):
+            order.clear()
+            def sample(root):
+                order.append('quality')
+                return outcome if len(order) > 1 else None
+            with patch.object(smoke, 'read_startup_limits', side_effect=quota) as read, \
+                    patch.object(smoke, 'startup_quality', side_effect=sample):
+                self.assertEqual(smoke.startup_values(Path('/unused'), True, False), (None, None))
+                read.assert_not_called()
+                order.clear()
+                self.assertEqual(smoke.startup_values(Path('/unused'), True, True), (outcome, {'week':{}}))
+                self.assertEqual(order, ['quality','open','quality','close'])
+                read.assert_called_once()
 
     def test_quality_meta_is_bounded_and_excludes_ids_and_file_details(self):
         sample = {"sessionId":"12345678-1000-7000-8000-000000000001",

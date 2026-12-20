@@ -11,16 +11,29 @@
 }
 * { box-sizing:border-box }
 [hidden] { display:none!important }
-section { border:1px solid var(--edge); border-radius:15px; background:var(--paper); overflow:hidden }
+section { border:1px solid var(--edge); border-radius:15px; background:var(--paper);
+  max-height:56vh; overflow:auto; overscroll-behavior:contain }
 header,nav,.mark,button,.tip,.label { display:flex; align-items:center; gap:5px }
-header { padding:5px 8px; gap:clamp(7px,2.1cqw,20px); flex-wrap:wrap }
+section > header { display:grid; position:sticky; top:0; z-index:1; background:var(--paper);
+  grid-template-columns:auto minmax(0,1fr) auto;
+  grid-template-areas:"pet headline nav" "pet marks marks"; gap:2px 10px; padding:6px 10px }
+.headline { grid-area:headline; display:flex; align-items:baseline; gap:2px 8px; flex-wrap:wrap;
+  overflow-wrap:anywhere; text-wrap:pretty; font-size:12px; color:var(--muted) }
+.headline strong { font-size:13px }
+.headline[data-tone=warn] strong { color:var(--warn) }
+.headline[data-tone=bad] strong { color:var(--bad) }
+.headline span:empty { display:none }
+section nav { grid-area:nav }
+.marks { grid-area:marks; display:flex; align-items:center; flex-wrap:wrap; gap:0 clamp(3px,1.8cqw,18px);
+  margin-inline-start:-4px; min-width:0 }
 button { font:inherit; font-weight:550; color:inherit; border:0; background:none; padding:5px 7px;
   border-radius:7px; cursor:pointer; min-height:28px; justify-content:center }
-button:hover,button[aria-pressed=true] { background:var(--track) }
+button:hover,button[aria-pressed=true],button[aria-expanded=true] { background:var(--track) }
 button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
 nav { margin-inline-start:auto; gap:2px; flex-wrap:wrap }
 .mark { white-space:nowrap; color:var(--muted); font-size:11px }
-button.mark { padding:2px 3px; font-weight:400 }
+button.mark { padding:2px 4px; font-weight:400; min-height:26px }
+.mark[aria-expanded=true] .label { color:var(--ink) }
 b,strong { font-weight:650; color:var(--ink); font-size:12px }
 i { width:15px; height:15px; border-radius:50%; flex:none;
   background:conic-gradient(var(--tone) var(--fill),var(--track) 0);
@@ -29,27 +42,58 @@ i { width:15px; height:15px; border-radius:50%; flex:none;
 .quality i { mask:none; border-radius:5px; background:var(--tone); color:var(--paper);
   font:bold 11px/18px system-ui; text-align:center; width:18px; height:18px; border:0 }
 .quality.unknown i { color:var(--muted); background:var(--track) }
-.pet { width:33px; height:26px; flex:none }
+.pet { grid-area:pet; width:51px; height:42px }
 .pet svg { display:block; width:100%; height:100% }
-.details { border-top:1px solid var(--edge); padding:10px 13px; max-height:min(44vh,370px); overflow:auto }
+.details,#explanation { border-top:1px solid var(--edge); padding:10px 13px }
+#explanation { background:color-mix(in srgb,var(--accent) 5%,var(--paper)); overflow-wrap:anywhere }
+#explanation p { margin:3px 0 }
+#explanation .dismissFact { float:right; font-size:17px; line-height:1; margin:-5px -5px 0 6px }
+.assessment,.compactCopy { margin-top:7px; color:var(--accent); border:1px solid var(--edge) }
+.sessionFacts { margin-block:7px 4px; font-weight:550; overflow-wrap:anywhere }
 dl { margin:12px 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); gap:10px }
 dt,.tip,small { color:var(--muted); font-size:11px }
 dd { margin:2px 0 0; font-weight:580; overflow-wrap:anywhere }
 .tip { margin:0 0 3px; flex-wrap:wrap }
 .controls { display:flex; flex-wrap:wrap; gap:4px; padding-top:5px }
 .controls button { border:1px solid var(--edge) }
+.controls button[aria-pressed=true]::before { content:'✓'; color:var(--accent) }
 textarea { margin-top:8px; width:100%; min-height:115px; padding:8px; color:inherit; border:1px solid var(--edge);
   border-radius:8px; background:var(--paper); font:12px/1.5 ui-monospace,monospace; resize:vertical }
 small:empty { display:none }
 small { display:block; margin-top:5px; overflow-wrap:anywhere }
-/* Quotas must stay identifiable, even in compact mode or a narrow split. */
-:host([data-compact]) .cache { display:none }
-:host([data-compact]) section > header { gap:8px; padding-block:2px }
-@container (max-width:715px) { .cache { display:none } header { gap:9px } }
-@container (max-width:595px) { .quality .label { display:none } header { gap:8px } }
-@container (max-width:510px) { .context .label,.five i,.week i { display:none } header { gap:7px } }
-@container (max-width:420px) { section > header > nav { flex-basis:100%; justify-content:flex-end } }
-@container (max-width:355px) { nav { gap:0 } header { padding:4px } .pet { width:25px } button { padding:4px } }
+/* Compact mode keeps all gauges and any alert. Wrap instead of hiding data. */
+:host([data-compact]) section > header { grid-template-areas:"pet marks nav"; gap:5px; padding:3px 7px }
+:host([data-compact]) .headline[data-tone=normal]:not([data-savings]) { display:none }
+:host([data-compact]) section > header:has(.headline:is(:not([data-tone=normal]),[data-savings])) {
+  grid-template-areas:"pet headline nav" "pet marks marks" }
+:host([data-compact]) .pet { width:33px; height:28px }
+:host([data-compact]) .marks { gap:0 4px; margin-inline-start:0 }
+:host([data-compact]) .mark { padding-inline:2px; gap:4px }
+@container (max-width:620px) {
+  section > header { grid-template-areas:"pet headline nav" "marks marks marks"; gap:4px 7px }
+  .pet { width:38px; height:32px }
+  .marks { margin:0; gap:0 4px }
+  :host([data-compact]) section > header { grid-template-areas:"pet marks marks" "nav nav nav" }
+  :host([data-compact]) section > header:has(.headline:is(:not([data-tone=normal]),[data-savings])) {
+    grid-template-areas:"pet headline nav" "marks marks marks" }
+}
+@container (max-width:455px) {
+  section > header,:host([data-compact]) section > header:has(.headline:is(:not([data-tone=normal]),[data-savings])) {
+    grid-template-areas:"pet headline headline" "marks marks marks" "nav nav nav" }
+  section > header, :host([data-compact]) section > header { padding:5px 7px; row-gap:2px }
+  section nav { gap:3px }
+  .marks { gap:1px 5px }
+  .headline { font-size:11px }
+  .headline strong { font-size:12px }
+  .controls button { padding-inline:5px }
+}
+@container (max-width:355px) {
+  nav { gap:0 }
+  .pet { width:31px; height:29px }
+  button { padding:4px }
+  button.mark { padding-inline:2px; gap:4px }
+}
+@media (max-height:520px) { section > header { position:static } }
 dialog { background:var(--paper); color:var(--ink); width:95vw; height:91vh; padding:0; border:1px solid var(--edge);
   border-radius:15px; max-width:1550px; max-height:95vh; overflow:hidden }
 dialog::backdrop { background:#15191770 }

@@ -1,5 +1,7 @@
 // Passive display adapter for the v2 schema shipped in 26.1215.40051.
 // Neither received messages nor imported measurements authorize an action.
+import { initialPose, reducePose } from '../token-optimizer-desktop/src/pose.ts'
+
 export const isId = id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)
 const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
 const text = s => typeof s === 'string' && /^[\p{L}\p{N}_.\/-]{1,96}$/u.test(s) ? s : null
@@ -7,10 +9,97 @@ const epoch = s => count(s) && s < 253402300800 ? s * 1000 : null
 const epochMs = ms => count(ms) && ms < 253402300800000 ? ms : null
 const percentUsed = n => Number.isFinite(n) && n >= 0 ? n : null
 const usageFields = ['totalTokens', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']
+const sampleFields = ['contextTokens', 'contextWindow', 'totalTokens']
 const tools = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall',
   'collabAgentToolCall', 'webSearch', 'imageView', 'imageGeneration'])
-const methods = new Set(['thread/started', 'thread/tokenUsage/updated', 'turn/started',
-  'turn/completed', 'item/completed', 'thread/compacted'])
+const methods = new Set(['thread/started', 'thread/status/changed', 'thread/tokenUsage/updated',
+  'turn/started', 'turn/completed', 'item/started', 'item/completed', 'thread/compacted'])
+
+// Host replies sometimes omit requestMethod. Only recognize an individual
+// v2 Thread in that case, never scan lists or read turn contents.
+function threadReply(m, now) {
+  const reply = m.message, t = reply?.result?.thread
+  if (!isId(t?.id) || reply.error != null || reply.id == null) return null
+  if (m.requestMethod == null) {
+    if (!Array.isArray(t.turns) || !epoch(t.updatedAt) || !validStatus(t.status)) return null
+  } else if (!['thread/start','thread/read','thread/resume'].includes(m.requestMethod)) return null
+  const startedAtMs = epoch(t.createdAt)
+  return startedAtMs && startedAtMs <= now ? { id:t.id, startedAtMs, branch:text(t.gitInfo?.branch) } : null
+}
+
+function validStatus(status) {
+  return ['idle','notLoaded','systemError'].includes(status?.type) ||
+    (status?.type === 'active' && Array.isArray(status.activeFlags) && status.activeFlags.length <= 2 &&
+      status.activeFlags.every(flag => flag === 'waitingOnApproval' || flag === 'waitingOnUserInput'))
+}
+
+function motion(record, now, type, fields) {
+  record.motion = reducePose(record.motion, {type,...fields}, now)
+}
+
+function working(record, now, active, flags = []) {
+  const {live} = record
+  live.working = active
+  record.workingAt = now
+  if (!active) {
+    record.items.clear()
+    if (record.motion.compacting) motion(record, now, 'compact-end')
+  }
+  motion(record, now, 'working-changed', {working:active})
+  const approval = flags.includes('waitingOnApproval'), input = flags.includes('waitingOnUserInput')
+  if (approval !== !!record.motion.permissions) motion(record, now, approval ? 'permission-open' : 'permission-closed')
+  if (input !== !!record.motion.questions) motion(record, now, input ? 'question-open' : 'question-closed')
+  live.waitingOn = approval ? 'approval' : input ? 'input' : null
+}
+
+function threadStatus(record, now, status) {
+  const active = status.type === 'active'
+  working(record, now, active, active ? status.activeFlags : [])
+  if (status.type === 'systemError') motion(record, now, 'turn-complete', {reason:'error'})
+}
+
+// Only retain a bounded set of item IDs and fixed activity labels. No tool
+// arguments, paths, prompts, output, or approval requests enter pose state.
+function activityOf(item) {
+  if (item.type === 'agentMessage' || item.type === 'plan') return 'text'
+  if (item.type === 'reasoning') return 'thinking'
+  if (item.type === 'collabAgentToolCall') return 'Agent'
+  if (item.type === 'webSearch' || item.type === 'imageView') return 'Read'
+  if (item.type === 'commandExecution') {
+    const actions = item.commandActions
+    if (Array.isArray(actions) && actions.length && actions.length <= 32 &&
+        actions.every(a => ['read','listFiles','search'].includes(a?.type))) return 'Read'
+  }
+  return 'Tool'
+}
+
+function activeItem(record, now) {
+  // Restore the previous activity when two tools finish out of order.
+  const active = [...record.items.values()].at(-1) ?? 'thinking'
+  if (active === 'thinking' || active === 'text') motion(record, now, active)
+  else motion(record, now, 'tool-call', {tool:active})
+}
+
+function rememberEvent(record, tag) {
+  if (record.seen.size >= 2048) record.seen.delete(record.seen.values().next().value)
+  record.seen.add(tag)
+}
+
+function itemSignal(method, p, turn, prior) {
+  const compact = method === 'thread/compacted' || p.item?.type === 'contextCompaction'
+  const tool = tools.has(p.item?.type)
+  if (!compact && !tool && !['plan','agentMessage','reasoning'].includes(p.item?.type)) return null
+  const key = compact ? turn : text(p.item.id)
+  if (!key) return null
+  // The legacy thread/compacted and the new item both refer to a turn.
+  const tag = compact ? 'compact:' + turn : 'item:' + (turn ?? '') + ':' + key
+  if (prior?.seen.has(tag)) return null
+  if (method === 'item/started') {
+    if (!turn || prior?.completed === turn || prior?.items.has(tag) || (compact && prior?.motion.compacting) ||
+        (!compact && (!prior?.live.working || prior.items.size >= 64))) return null
+  } else if (!compact && !tool && !prior?.items.has(tag)) return null
+  return {compact,tool,tag}
+}
 
 function limit(bucket, minutes, now) {
   const part = [bucket?.primary, bucket?.secondary].find(v =>
@@ -83,6 +172,19 @@ function fromMeasurement(file, id) {
   return saved
 }
 
+// In the watched export token counts only identify a sample. The file
+// cannot replace live counters or extend the age of an old measurement.
+function watchedQuality(saved, checked, values, record, now) {
+  const at = epochMs(checked)
+  const q = saved.quality
+  if (saved.status !== 'ok' || !q || !at || at > now || now - at >= 30_000 ||
+      !q.observedAtMs || q.observedAtMs > at ||
+      q.observedAtMs <= (record?.compactedAt ?? 0)) return null
+  if (sampleFields.some(k => !(saved[k] > 0) || (values[k] != null && saved[k] !== values[k]))) return null
+  if (values.usageAtMs && values.contextTokens == null) return null
+  return { ...q, checkedAtMs:at }
+}
+
 export class Sessions {
   #threads = new Map()
   #limits = null
@@ -108,9 +210,26 @@ export class Sessions {
       const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id))
       const key = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,'0')).join('')
       if (this.#launch !== pending || pending.key !== key) return false
+      if (pending.replaced?.has(id)) {
+        this.#launch = null
+        return false
+      }
       pending.id = id
       return true
     } catch { return false }
+  }
+
+  #replaceLaunch(id) {
+    const start = this.#launch
+    if (!start) return
+    if (start.id === id) this.#launch = null
+    else if (!start.id) {
+      // The digest may still be pending when a file is selected or
+      // detached. Do not revive the initial grade when it resolves.
+      start.replaced ??= new Set()
+      start.replaced.add(id)
+      if (start.replaced.size > 32) this.#launch = null
+    }
   }
 
   #checkLaunch(id, values) {
@@ -119,7 +238,7 @@ export class Sessions {
     // A replay of exactly the same token usage on resume is common.
     // Any different context, a compaction, or a later invalidation wins.
     if (values.compactions || (values.rememberedAtMs > start.quality.observedAtMs && values.contextTokens == null) ||
-        ['contextTokens','contextWindow','totalTokens'].some(k => values[k] != null && values[k] !== start[k])) {
+        sampleFields.some(k => values[k] != null && values[k] !== start[k])) {
       this.#launch = null
     }
   }
@@ -141,12 +260,19 @@ export class Sessions {
     if (!active) return {}
     return {fiveHour:active.fiveHour && {...active.fiveHour},week:active.week && {...active.week}}
   }
-  #record(id) {
-    const record = this.#threads.get(id) ?? { live: {}, seen: new Set() }
+  #record(id, now) {
+    const record = this.#threads.get(id) ?? { live:{}, seen:new Set(), items:new Map(), motion:initialPose(now) }
     this.#threads.delete(id)
     if (this.#threads.size >= 32) this.#threads.delete(this.#threads.keys().next().value)
     this.#threads.set(id, record)
     return record
+  }
+
+  pose(id, now = Date.now()) {
+    const record = this.#threads.get(id)
+    if (!record) return 'idle'
+    motion(record, now, 'tick', {now})
+    return record.motion.pose
   }
 
   // Reject other frames, MessagePorts, remote hosts and unrelated message types.
@@ -155,6 +281,14 @@ export class Sessions {
     const m = event.data
     if (m?.hostId !== 'local') return false
     if (m.type === 'mcp-response') {
+      const thread = threadReply(m, now)
+      if (thread) {
+        const {live} = this.#record(thread.id, now)
+        // A resume is not a new activity or a change of branch.
+        live.startedAtMs ??= thread.startedAtMs
+        live.branch ??= thread.branch
+        return true
+      }
       const bucket = quotaReply(m)
       if (!bucket) return false
       const fiveHour = limit(bucket,300,now), week = limit(bucket,10080,now)
@@ -180,22 +314,44 @@ export class Sessions {
     if (!methods.has(method)) return false
     const id = method === 'thread/started' ? p?.thread?.id : p?.threadId
     if (!isId(id)) return false
-    let tag, compact
-    if (method === 'item/completed' || method === 'thread/compacted') {
-      compact = method === 'thread/compacted' || p.item?.type === 'contextCompaction'
-      if (!compact && !tools.has(p.item?.type)) return false
-      // New and deprecated compaction signals refer to the same turn.
-      const key = text(compact ? p.turnId : p.item.id)
-      if (!key) return false
-      tag = (compact ? 'compact/' : 'tool/') + key
+    const prior = this.#threads.get(id)
+    const turnEvent = method === 'turn/started' || method === 'turn/completed'
+    const turn = text(turnEvent ? p.turn?.id : p.turnId)
+    if (!turn && (turnEvent ? p.turn : p.turnId) != null) return false
+    if (turnEvent && p.turn?.status != null) {
+      const expected = method === 'turn/started' ? ['inProgress'] : ['completed','interrupted','failed']
+      if (!expected.includes(p.turn.status)) return false
+    }
+    if (turn && prior?.seen.has('turn:' + turn)) return false
+    if (method === 'turn/started') {
+      if (turn && prior?.completed === turn) return false
+      if (prior?.turn && (!turn || prior.turn === turn)) return false
+      const at = epoch(p.turn?.startedAt)
+      if (at && (at > now || at < prior?.turnAt)) return false
+    } else if (method !== 'thread/status/changed' && method !== 'thread/started' &&
+               prior?.turn && prior.turn !== turn) return false
+    if (method === 'thread/status/changed' && !validStatus(p.status)) return false
+    let signal
+    if (method === 'item/started' || method === 'item/completed' || method === 'thread/compacted') {
+      signal = itemSignal(method, p, turn, prior)
+      if (!signal) return false
     }
     if (method === 'thread/tokenUsage/updated' && (!p.tokenUsage?.last || !p.tokenUsage.total)) return false
-    const record = this.#record(id)
-    const { live, seen } = record
+    const record = this.#record(id, now)
+    const { live } = record
     switch (method) {
-      case 'thread/started':
-        live.branch = text(p.thread.gitInfo?.branch)
-        live.startedAtMs = epoch(p.thread.createdAt)
+      case 'thread/started': {
+        const startedAtMs = epoch(p.thread.createdAt)
+        live.branch ??= text(p.thread.gitInfo?.branch)
+        if (startedAtMs && startedAtMs <= now) live.startedAtMs ??= startedAtMs
+        if (record.workingAt == null) {
+          motion(record, now, 'session-start')
+          if (validStatus(p.thread.status)) threadStatus(record, now, p.thread.status)
+        }
+        break
+      }
+      case 'thread/status/changed':
+        threadStatus(record, now, p.status)
         break
       case 'thread/tokenUsage/updated': {
         const u = p.tokenUsage
@@ -208,20 +364,47 @@ export class Sessions {
         break
       }
       case 'turn/started':
-      case 'turn/completed':
-        live.working = method === 'turn/started'
-        record.workingAt = now
+        if (record.turn) rememberEvent(record, 'turn:' + record.turn)
+        if (record.completed) rememberEvent(record, 'turn:' + record.completed)
+        record.completed = null
+        record.turn = turn
+        record.turnAt = epoch(p.turn?.startedAt)
+        record.items.clear()
+        record.motion = initialPose(now)
+        motion(record, now, 'turn-start')
+        working(record, now, true)
+        break
+      case 'turn/completed': {
+        if (record.completed === turn && turn) return false
+        record.turn = null
+        record.completed = turn
+        working(record, now, false)
+        const status = p.turn?.status
+        if (['completed','interrupted','failed'].includes(status)) {
+          const reason = status === 'failed' ? 'error' : status === 'interrupted' ? 'aborted' : 'answer'
+          motion(record, now, 'turn-complete', {reason})
+        }
+        break
+      }
+      case 'item/started':
+        if (signal.compact) motion(record, now, 'compact-start')
+        else {
+          record.items.set(signal.tag, activityOf(p.item))
+          activeItem(record, now)
+        }
         break
       case 'item/completed':
       case 'thread/compacted': {
-        if (seen.has(tag)) return false
-        if (seen.size >= 2048) seen.delete(seen.values().next().value)
-        seen.add(tag)
-        if (compact) {
+        rememberEvent(record, signal.tag)
+        if (signal.compact) {
+          motion(record, now, 'compact-end')
           live.compactions = (live.compactions ?? 0) + 1
           live.contextTokens = null
-          record.contextAt = now
-        } else live.toolCalls = (live.toolCalls ?? 0) + 1
+          record.contextAt = record.compactedAt = now
+        } else {
+          if (record.items.delete(signal.tag)) activeItem(record, now)
+          if (signal.tool) live.toolCalls = (live.toolCalls ?? 0) + 1
+        }
         break
       }
     }
@@ -230,11 +413,14 @@ export class Sessions {
     return true
   }
 
-  snapshot(id, file = null, remembered = null) {
+  snapshot(id, file = null, remembered = null, now = Date.now()) {
     if (!isId(id)) return {}
     const record = this.#threads.get(id)
     const live = record?.live || {}
-    const saved = fromMeasurement(file, id)
+    const imported = fromMeasurement(file, id)
+    if (imported) this.#replaceLaunch(id)
+    const watching = imported && file.quality?.checkedAtMs != null
+    const saved = watching ? null : imported
     const values = { ...saved, ...live }
     for (const key of ['fiveHour', 'week']) {
       // A newer account snapshot may explicitly remove a previous window.
@@ -278,7 +464,9 @@ export class Sessions {
       values.rememberedAtMs = rememberedAt
     }
     values.usageAtMs = Math.max(contextAt, totalAt, rememberedAt ?? 0) || null
-    if (!saved) {
+    if (watching) {
+      values.quality = watchedQuality(imported, file.quality.checkedAtMs, values, record, now)
+    } else if (!saved) {
       this.#checkLaunch(id, values)
       if (this.#launch?.id === id) values.quality = { ...this.#launch.quality }
     }
@@ -291,6 +479,6 @@ export class Sessions {
         values.quality.observedAtMs < Math.max(record?.contextAt ?? 0, rememberedAt ?? 0)) values.quality = null
     values.contextPercent = values.contextTokens != null && values.contextWindow
       ? values.contextTokens / values.contextWindow * 100 : null
-    return { ...values, sessionId: id, fromFile: !!saved }
+    return { ...values, sessionId:id, pose:this.pose(id, now), fromFile:!!imported }
   }
 }
