@@ -46,7 +46,9 @@ def output(home, sid):
             with suppress(FileNotFoundError):
                 private(path.lstat(), 0o600)
                 previous, _ = metrics.read_object(path)
-                if previous.get("sessionId") != sid or previous.keys() != metrics.empty(sid, "ok").keys():
+                fields = metrics.empty(sid, "ok").keys()
+                if (previous.get("sessionId") != sid
+                        or previous.keys() not in (fields, fields - {"reasoningOutputTokens"})):
                     raise ValueError
 
             def publish(result):
@@ -78,21 +80,44 @@ def stop(signum, frame):
     raise KeyboardInterrupt
 
 
+def export_once(home, result):
+    """Offer one selected test measurement in the file picker's home folder."""
+    if (home.parts[-2:] != ("profile", ".codex") or home.resolve(strict=True) != home
+            or home.parent.stat().st_uid != os.getuid() or result["status"] not in ("ok", "partial")
+            or not metrics.UUID.fullmatch(result["sessionId"])):
+        raise ValueError
+    with tempfile.NamedTemporaryFile(dir=home.parent) as temp:
+        os.fchmod(temp.fileno(), 0o600)
+        temp.write(json.dumps(result, allow_nan=False, separators=(",", ":")).encode() + b"\n")
+        temp.flush()
+        # Publish only if the name is still unused, including dangling links.
+        os.link(temp.name, home.parent / "Tokenstand.json")
+
+
 def main():
-    if len(sys.argv) != 2 or not metrics.UUID.fullmatch(sys.argv[1]):
-        sys.exit("publish.py UUID")
-    sid = sys.argv[1]
+    flags = sys.argv[1:-1]
+    if (len(sys.argv) < 2 or set(flags) - {"--quality", "--once"} or len(flags) != len(set(flags))
+            or not metrics.UUID.fullmatch(sys.argv[-1])):
+        sys.exit("publish.py [--once] [--quality] UUID")
+    sid = sys.argv[-1]
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
     try:
         home = metrics.safe_home()
+        reader = metrics.Reader(home, quality="--quality" in flags)
+        if "--once" in flags:
+            export_once(home, reader.snapshot(sid))
+            print("Tokenstand.json im separaten Testprofil erstellt.")
+            return
         with output(home, sid) as publish:
-            for result in metrics.watch(metrics.Reader(home), sid):
+            for result in metrics.watch(reader, sid):
                 publish(result)
     except KeyboardInterrupt:
         return
     except BlockingIOError:
         sys.exit("Für diesen Thread läuft bereits eine Veröffentlichung.")
+    except FileExistsError:
+        sys.exit("Zieldatei bereits vorhanden. Vorhandene Datei bleibt unverändert.")
     except (OSError, RuntimeError, ValueError):
         sys.exit("Privater Status konnte nicht sicher geschrieben werden.")
 

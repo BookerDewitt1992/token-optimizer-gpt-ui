@@ -13,10 +13,11 @@ import re
 import select
 import sqlite3
 import stat
+import subprocess
 import sys
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,14 +31,16 @@ from credential_patterns import PATTERNS_ONLY
 
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 ROLLOUT = re.compile(rf"(?:rollout-\d{{4}}-\d\d-\d\dT[0-9:.-]+-)?({UUID.pattern})\.jsonl")
+ASTRA = re.compile(r"gpt-6(?:\.[0-9]+)?-astra(?:-[a-z0-9]+)*", re.IGNORECASE | re.ASCII)
 FIELDS = (
     "contextTokens contextWindow contextPercent totalTokens inputTokens outputTokens "
-    "cachedInputTokens quality fiveHour week branch startedAtMs lastEventAtMs working "
+    "cachedInputTokens reasoningOutputTokens quality fiveHour week branch startedAtMs lastEventAtMs working "
     "toolCalls compactions checkpoints checkpointAtMs measuredSavings estimatedSavings "
     "recommendation cacheExpiresAtMs"
 ).split()
 MAX_LINE = 16 * 1024 * 1024
 MAX_SLOTS = 16
+QUALITY_INTERVAL = 10
 
 
 def empty(sid, status):
@@ -164,11 +167,11 @@ def read_object(path):
     return {}, None
 
 
-def optimizer_data(home, path, result, now):
+def optimizer_data(home, path, result, now, *, use_saved_quality=True):
     sid = result["sessionId"]
     directory = home / "token-optimizer"
     # The Codex quality writer uses the rollout stem. Some hooks use the ID.
-    for stem in dict.fromkeys((path.stem, sid)):
+    for stem in dict.fromkeys((path.stem, sid)) if use_saved_quality else ():
         cache, mtime = read_object(directory / f"quality-cache-{stem}.json")
         if (cache.get("session_file", path.name) != path.name
                 or cache.get("session_id", sid) not in (sid, path.stem)
@@ -192,7 +195,11 @@ def optimizer_data(home, path, result, now):
                      and p.suffix == ".md" and regular(p) and p.stat().st_size]
             result["checkpoints"] = len(times)
             result["checkpointAtMs"] = max(times, default=None)
-            report, mtime = read_object(checkpoints / f"desktop-compact-{sid}.json")
+            if not use_saved_quality:
+                # The opt-in score must only come from this rollout.
+                report, mtime = {}, None
+            else:
+                report, mtime = read_object(checkpoints / f"desktop-compact-{sid}.json")
             post = obj(report.get("after"))
             info = path.stat()
             score, grade = post.get("resource_health"), post.get("grade")
@@ -242,6 +249,7 @@ def usage(payload, result):
     if raw:
         total = codex._token_usage(payload)
         for key, name in (("inputTokens", "input_tokens"), ("outputTokens", "output_tokens"),
+                          ("reasoningOutputTokens", "reasoning_output_tokens"),
                           ("cachedInputTokens", "cached_input_tokens"), ("totalTokens", "total_tokens")):
             result[key] = total[name] if count(raw.get(name)) is not None else None
     window = count(info.get("model_context_window"))
@@ -253,6 +261,63 @@ def usage(payload, result):
         turn = codex._token_usage(payload, cumulative=False)
         context = count(turn["input_tokens"] + turn["output_tokens"])
     result["contextTokens"] = context if context is not None else count(latest.get("total_tokens"))
+    # A total alone can drive the meter. The Codex quality parser specifically
+    # needs input + output and can otherwise fall back to cumulative counters.
+    return bool(context and window and context <= window and latest["input_tokens"]
+                and count(latest.get("total_tokens", context)) == context)
+
+
+def quality_worker():
+    """Score only the regular file inherited on stdin, with an unusable HOME."""
+    with redirect_stdout(None), redirect_stderr(None):
+        data = codex.parse_jsonl_for_quality("/proc/self/fd/0")
+        if (not data or data["model"] == codex._DEFAULT_MODEL
+                or not any(role in ("user", "assistant") and length
+                           for _, role, length, _ in data["messages"])):
+            return
+        import measure
+        # Upstream explicitly handles gpt-6-astra. Its substring lookup misses
+        # versioned names and also accepts malformed ones such as ...-astraX.
+        astra = ASTRA.fullmatch(data["model"])
+        if astra:
+            data["model"] = "gpt-6-astra"
+        elif "astra" in data["model"].lower():
+            return
+        curve = measure._quality_curve_for_model(data["model"])[0]
+        if not curve.startswith("openai-"):
+            return
+        # No session_id means no trends DB lookup for compaction recovery.
+        score = measure.compute_quality_score(data)
+        if (not score["measured"] or score["base_source"] != "transcript-tokens"
+                or score["fill_denominator"] != data["model_context_window"]):
+            return
+        sample = dict(score=score["resource_health"], grade=score["resource_health_grade"],
+                      contextTokens=data["context_tokens"], contextWindow=data["model_context_window"],
+                      compactions=data["compactions"])
+        if "proxy" in curve:
+            sample["curve"] = "astra-proxy" if astra else "proxy"
+    emit(sample)
+
+
+def score_rollout(stream, values, now):
+    # measure resolves paths at import, reads live-fill.json if present and can
+    # discover a different thread's window. Give it no usable home and pin the
+    # window instead. /proc reopens the verified inode at offset zero on Linux.
+    run = subprocess.run(
+        [sys.executable, "-I", "-B", "-c",
+         "import sys; sys.path.insert(0,sys.argv[1]); import metrics; metrics.quality_worker()", str(HERE)],
+        stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", timeout=5,
+        env={"HOME": "/dev/null", "TOKEN_OPTIMIZER_RUNTIME": "codex",
+             "TOKEN_OPTIMIZER_CONTEXT_SIZE": str(values["contextWindow"])})
+    if run.returncode or not run.stdout:
+        return None
+    sample = obj(json.loads(run.stdout))
+    if (number(sample.get("score"), 100) and sample.get("grade") in ("S", "A", "B", "C", "D", "F")
+            and all(sample.get(k) == values[k] for k in ("contextTokens", "contextWindow", "compactions"))):
+        result = {"score": sample["score"], "grade": sample["grade"], "observedAtMs": now}
+        if sample.get("curve") in ("astra-proxy", "proxy"):
+            result["curve"] = sample["curve"]
+        return result
 
 
 def signature(stream, offset):
@@ -269,6 +334,8 @@ class Cursor:
         self.offset = 0
         self.previous_compacted = False
         self.before_compact = None
+        self.quality_usage = False
+        self.quality_version = self.quality_value = None
         self.values = empty(sid, "ok")
         self.values.update(toolCalls=0, compactions=0)
 
@@ -281,7 +348,7 @@ class Cursor:
         # Omitted events can include a reset or a turn boundary.
         self.values.update(status="partial", contextTokens=None, contextWindow=None, working=None,
                            fiveHour=None, week=None, inputTokens=None, outputTokens=None,
-                           cachedInputTokens=None, totalTokens=None)
+                           cachedInputTokens=None, reasoningOutputTokens=None, totalTokens=None)
         self.previous_compacted = False
 
     def event(self, row):
@@ -306,12 +373,15 @@ class Cursor:
             if r["contextTokens"] is not None:
                 self.before_compact = (r["totalTokens"], r["contextTokens"])
             r["contextTokens"] = None
+            self.quality_usage = False
         elif family == "response_item" and kind in ("function_call", "custom_tool_call"):
             r["toolCalls"] += 1
         elif family == "event_msg":
             if kind == "token_count":
                 limits(payload, r, ts)
-                usage(payload, r)
+                eligible = usage(payload, r)
+                if eligible is not None:
+                    self.quality_usage = eligible
                 # Codex may repeat the last usage when only limits changed.
                 if self.before_compact == (r["totalTokens"], r["contextTokens"]):
                     r["contextTokens"] = None
@@ -367,9 +437,37 @@ class Cursor:
 
 
 class Reader:
-    def __init__(self, home):
+    def __init__(self, home, *, quality=False):
+        if quality and (home.parts[-2:] != ("profile", ".codex") or home.resolve(strict=True) != home
+                        or not home.is_dir() or home.stat().st_uid != os.getuid()):
+            raise ValueError
         self.home = home
         self.slots = OrderedDict()
+        self.quality = quality
+        self.next_score = 0
+
+    def sample(self, cursor, stream, info, now):
+        r = cursor.values
+        if (r["status"] != "ok" or not r["contextTokens"] or not cursor.quality_usage
+                or cursor.offset != info.st_size or info.st_size > codex.MAX_PARSE_FILE_BYTES
+                or not cursor.path.name.endswith("-" + r["sessionId"] + ".jsonl")):
+            return None
+        version = (info.st_size, info.st_ctime_ns)
+        if cursor.quality_version == version:
+            return cursor.quality_value
+        if time.monotonic() < self.next_score:
+            return None
+        self.next_score = time.monotonic() + QUALITY_INTERVAL
+        try:
+            value = score_rollout(stream, r, now)
+            current = cursor.path.stat()
+            if (not os.path.samestat(info, current) or (current.st_size, current.st_ctime_ns) != version
+                    or locate(self.home, r["sessionId"])[0] != cursor.path):
+                return None
+            cursor.quality_version, cursor.quality_value = version, value
+            return value
+        except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
+            return None
 
     def snapshot(self, sid, now=None):
         if not isinstance(sid, str) or not UUID.fullmatch(sid):
@@ -385,10 +483,12 @@ class Reader:
                 if cursor is None or not cursor.valid(path, stream, info):
                     cursor = Cursor(path, sid, info)
                 cursor.read(stream, info)
+                result = cursor.values.copy()
+                if self.quality:
+                    result["quality"] = self.sample(cursor, stream, info, now)
             self.slots[sid] = cursor
             if len(self.slots) > MAX_SLOTS:
                 self.slots.popitem(last=False)
-            result = cursor.values.copy()
             if result["status"] == "partial":
                 result.update(toolCalls=None, compactions=None)
             if result["contextTokens"] is not None and result["contextWindow"]:
@@ -401,7 +501,7 @@ class Reader:
                         expires = window["observedAtMs"] + minutes * 60_000
                     if not expires or expires <= now:
                         result[key] = None
-            optimizer_data(self.home, path, result, now)
+            optimizer_data(self.home, path, result, now, use_saved_quality=not self.quality)
             if (result["contextPercent"] or 0) >= 80:
                 result["recommendation"] = "Kontext fast voll. Arbeitsstand sichern und Komprimierung prüfen."
             elif any((result[k] or {}).get("percentUsed", 0) >= 90 for k in ("fiveHour", "week")):
@@ -491,17 +591,18 @@ def watch(reader, sid, *, monitor_stdout=False):
 
 def main():
     watching = len(sys.argv) == 3 and sys.argv[1] == "--watch"
-    if not watching and len(sys.argv) != 2:
-        sys.exit("metrics.py UUID | --stdio | --watch UUID")
+    quality = len(sys.argv) == 3 and sys.argv[1] == "--quality"
+    if not watching and not quality and len(sys.argv) != 2:
+        sys.exit("metrics.py [--quality] UUID | --stdio | --watch UUID")
     try:
-        reader = Reader(safe_home())
+        reader = Reader(safe_home(), quality=quality)
     except (OSError, RuntimeError, ValueError):
         reader = None
     if watching:
         for result in watch(reader, sys.argv[2], monitor_stdout=True):
             emit(result)
         return
-    inputs = requests(sys.stdin.buffer) if sys.argv[1] == "--stdio" else [sys.argv[1]]
+    inputs = requests(sys.stdin.buffer) if sys.argv[1] == "--stdio" else [sys.argv[-1]]
     for sid in inputs:
         result = reader.snapshot(sid) if reader else empty(None, "unavailable")
         emit(result)

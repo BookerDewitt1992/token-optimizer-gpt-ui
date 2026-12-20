@@ -54,12 +54,12 @@ class MetricsTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.home = self.root / "test home #1"
+        self.home = self.root / "test home #1/profile/.codex"
         self.data = self.home / "token-optimizer"
         self.sessions = self.home / "sessions/2026/06/07"
         self.sessions.mkdir(parents=True)
         self.reader = metrics.Reader(self.home)
-        self.env = {"HOME": str(self.root), "CODEX_HOME": str(self.home)}
+        self.env = {"HOME": str(self.home.parent), "CODEX_HOME": str(self.home)}
         self.command = [sys.executable, "-I", "-B", str(HERE / "metrics.py")]
 
     def rollout(self, sid=A, *records, filename=None, **meta):
@@ -228,6 +228,144 @@ class MetricsTests(unittest.TestCase):
         self.assertIsNone(snap["fiveHour"])
         json.dumps(snap, allow_nan=False)
 
+    def test_reasoning_is_only_the_cumulative_component(self):
+        path = self.rollout(A, event())
+        self.assertIsNone(self.snapshot()["reasoningOutputTokens"])
+        usage = event()
+        totals = usage["payload"]["info"]["total_token_usage"]
+        totals["reasoning_output_tokens"] = 717
+        append(path, usage, usage)
+        snap = self.snapshot()
+        self.assertEqual(snap["reasoningOutputTokens"], 717)
+        self.assertEqual(snap["outputTokens"], 1000)
+        self.assertEqual(snap["totalTokens"], 28000)
+        self.assertEqual(snap["contextTokens"], 5000)
+        for value in (0, -1, True, 717):
+            totals["reasoning_output_tokens"] = value
+            append(path, usage)
+            self.assertEqual(self.snapshot()["reasoningOutputTokens"], metrics.count(value))
+        append(path, row("thread_rolled_back"))
+        self.assertIsNone(self.snapshot()["reasoningOutputTokens"])
+
+    def test_quality_cli_uses_only_bound_rollout_and_never_writes(self):
+        path = self.rollout(A, row("user_message", message=PRIVATE), event(), model="gpt-5.5")
+        self.rollout(B, row("agent_message", message=PRIVATE), event(9000), model="gpt-5.5")
+        save(self.data / f"quality-cache-{A}.json", resource_health=13)
+        save(self.data / "live-fill.json", session_id=A, used_percentage=99,
+             timestamp=int(time.time() * 1000))
+        self.assertEqual(self.snapshot()["quality"]["score"], 13)
+
+        def files():
+            return {p: p.read_bytes() if p.is_file() else None for p in self.root.rglob("*")}
+
+        def evaluate():
+            before = files()
+            env = dict(self.env, TOKEN_OPTIMIZER_RUNTIME="claude", TOKEN_OPTIMIZER_CONTEXT_SIZE="1",
+                       TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(self.data), CODEX_THREAD_ID=B)
+            run = subprocess.run(self.command + ["--quality", A], env=env, capture_output=True,
+                                 timeout=8, check=True)
+            self.assertEqual(run.stderr, b"")
+            self.assertNotIn(PRIVATE.encode(), run.stdout)
+            self.assertNotIn(str(path).encode(), run.stdout)
+            self.assertEqual(files(), before)
+            return json.loads(run.stdout)["quality"]
+
+        clean = evaluate()
+        self.assertEqual(clean["score"], 100)
+        self.assertEqual(clean["grade"], "S")
+        # Same fill. A bloated tool output costs the entire 2/7 waste term.
+        append(path, row("function_call_output", "response_item", output=PRIVATE * 300))
+        score = evaluate()
+        self.assertEqual(score["score"], 71.4)
+        self.assertEqual(score["grade"], "B")
+        self.assertEqual(set(score), {"score", "grade", "observedAtMs"})
+
+    def test_quality_needs_a_complete_supported_sample_after_compaction(self):
+        path = self.rollout(A, event())
+        save(self.data / f"quality-cache-{A}.json", resource_health=97)
+
+        def sample():
+            return metrics.Reader(self.home, quality=True).snapshot(A, NOW)["quality"]
+
+        self.assertIsNone(sample())
+        append(path, row("user_message", message=PRIVATE))
+        self.assertIsNone(sample())  # No explicit model.
+        append(path, row(None, "turn_context", model="gpt-5.5"),
+               row(None, "compacted", replacement_history=[{"role": "assistant", "content": PRIVATE}]),
+               row("context_compacted"), row("user_message", message=PRIVATE))
+        self.assertIsNone(sample())
+        append(path, event())  # A repeated pre-compact usage is not new context.
+        self.assertIsNone(sample())
+        append(path, event(2000, total=31000))
+        self.assertIsNotNone(sample())
+        with patch.object(metrics, "score_rollout") as scorer:
+            append(path, event(10001))
+            self.assertIsNone(sample())
+            append(path, row("token_count", info={"total_token_usage": {"input_tokens": 4000},
+                                                  "model_context_window": 10000}))
+            self.assertIsNone(sample())
+            append(path, event(), row("thread_rolled_back"))
+            self.assertIsNone(sample())
+            scorer.assert_not_called()
+
+    def test_quality_uses_only_explicit_astra_aliases_and_labels_proxies(self):
+        counts = event(127000, total=280000)
+        counts["payload"]["info"]["model_context_window"] = 200000
+        path = self.rollout(A, row("user_message", message=PRIVATE))
+
+        def score(model):
+            append(path, row(None, "turn_context", model=model), counts)
+            return metrics.Reader(self.home, quality=True).snapshot(A, NOW)["quality"]
+
+        gpt55 = score("gpt-5.5")
+        self.assertNotIn("curve", gpt55)
+        self.assertEqual(gpt55["score"], 61.1)
+        for model in ("gpt-6-astra", "gpt-6.1-astra", "gpt-6.12-astra-2026-12-20"):
+            with self.subTest(model=model):
+                self.assertEqual(score(model), {**gpt55, "curve": "astra-proxy"})
+        self.assertEqual(score("gpt-5.6"), {**gpt55, "curve": "proxy"})
+        for model in ("future-model", "gpt-6.1", "gpt-7-astra", "gpt-6-astraX", "other-gpt-6-astra"):
+            with self.subTest(model=model):
+                self.assertIsNone(score(model))
+
+    def test_quality_rechecks_identity_and_limits_repeated_work(self):
+        path = self.rollout(A, event(), model="gpt-5.5")
+        reader = metrics.Reader(self.home, quality=True)
+        result = {"score": 65, "grade": "C", "observedAtMs": NOW}
+        with patch.object(metrics, "score_rollout", return_value=result) as scorer, \
+                patch.object(metrics.time, "monotonic", return_value=1) as clock:
+            self.assertEqual(reader.snapshot(A, NOW)["quality"], result)
+            self.assertEqual(reader.snapshot(A, NOW)["quality"], result)
+            append(path, event(7000))
+            self.assertIsNone(reader.snapshot(A, NOW)["quality"])
+            self.assertEqual(scorer.call_count, 1)
+            clock.return_value += metrics.QUALITY_INTERVAL
+            with path.open("ab") as f:
+                f.write(b'{"type":')
+            self.assertIsNone(reader.snapshot(A, NOW)["quality"])
+            self.assertEqual(scorer.call_count, 1)
+            with path.open("ab") as f:
+                f.write(b'"event_msg","payload":{"type":"task_complete"}}\n')
+
+            def rotate(*args):
+                other = self.rollout(A, event(), filename=B)
+                other.replace(path)
+                return result
+
+            scorer.side_effect = rotate
+            self.assertIsNone(reader.snapshot(A, NOW)["quality"])
+            self.assertEqual(scorer.call_count, 2)
+
+    def test_quality_opt_in_requires_test_profile(self):
+        env = {"HOME": str(self.root), "CODEX_HOME": str(self.root / ".codex")}
+        Path(env["CODEX_HOME"]).mkdir()
+        out = subprocess.check_output(self.command + ["--quality", A], env=env, timeout=5)
+        self.assertEqual(json.loads(out)["status"], "unavailable")
+        run = subprocess.run([*self.command[:-1], str(HERE / "publish.py"), "--quality", A],
+                             capture_output=True, timeout=5, env=env)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertFalse(list(Path(env["CODEX_HOME"]).iterdir()))
+
     def test_malformed_and_oversized_records(self):
         path = self.rollout(A, event(), row("function_call", "response_item"))
         with path.open("ab") as f:
@@ -279,6 +417,28 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(self.snapshot()["quality"]["score"], 74.4)
         os.utime(path, (time.time() + 2, time.time() + 2))
         self.assertIsNone(self.snapshot()["quality"])
+
+    def test_one_time_export_is_private_and_never_overwrites(self):
+        self.rollout(A, row("user_message", message=PRIVATE), event(), model="gpt-6.3-astra")
+        cmd = [*self.command[:-1], str(HERE / "publish.py"), "--once", "--quality", A]
+        result = subprocess.run(cmd, env=self.env, check=True, capture_output=True, timeout=10)
+        self.assertNotIn(A.encode(), result.stdout)
+        path = self.home.parent / "Tokenstand.json"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.stat().st_nlink, 1)
+        original = path.read_text()
+        self.assertNotIn(PRIVATE, original)
+        self.assertEqual(json.loads(original)["quality"]["curve"], "astra-proxy")
+        with self.assertRaises(FileExistsError):
+            publish.export_once(self.home, self.snapshot())
+        self.assertEqual(path.read_text(), original)
+        path.unlink()
+        path.symlink_to(self.root / "missing")
+        with self.assertRaises(FileExistsError):
+            publish.export_once(self.home, self.snapshot())
+        self.assertFalse((self.root / "missing").exists())
+        with self.assertRaises(ValueError):
+            publish.export_once(self.home, self.snapshot(B))
 
     def test_publisher_rejects_bad_permissions_symlinks_and_conflicting_writer(self):
         folder = self.home / "token-optimizer-ui"
@@ -343,6 +503,36 @@ class MetricsTests(unittest.TestCase):
             child.wait(timeout=3)
             child.stdout.close()
             child.stderr.close()
+
+    def test_publish_quality_accepts_exact_legacy_export(self):
+        self.rollout(A, row("user_message", message=PRIVATE), event(), model="gpt-5.5")
+        folder = self.home / "token-optimizer-ui"
+        folder.mkdir(mode=0o700)
+        path = folder / (A + ".json")
+        previous = metrics.empty(A, "ok")
+        del previous["reasoningOutputTokens"]
+        save(path, **previous)
+        path.chmod(0o600)
+        child = subprocess.Popen([*self.command[:-1], str(HERE / "publish.py"), "--quality", A],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+        try:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and child.poll() is None:
+                data = json.loads(path.read_bytes())
+                if data["quality"]:
+                    self.assertEqual(data["quality"]["score"], 100)
+                    self.assertIn("reasoningOutputTokens", data)
+                    self.assertNotIn(PRIVATE, json.dumps(data))
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("No quality score published")
+        finally:
+            child.terminate()
+            self.assertEqual(child.communicate(timeout=5), (b"", b""))
+        self.assertEqual(child.returncode, 0)
+        self.assertFalse(list(folder.iterdir()))
+        self.assertFalse(self.data.exists())
 
     def test_cli_stdio_and_invalid_home(self):
         self.rollout(A, event())
