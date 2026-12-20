@@ -133,6 +133,59 @@ class Installer(unittest.TestCase):
 
 
 class PreviewStatus(unittest.TestCase):
+    def test_quality_reads_closed_lab_before_quota_process_touches_its_index(self):
+        order = []
+        with patch.object(lab, "check_package"), patch.object(lab, "check_engine"), \
+                patch.object(lab, "verify_lab", return_value={"mode":"preview"}), \
+                patch.object(lab, "PIN", {}), patch.object(lab.renderer, "assets", return_value={}), \
+                patch.object(lab.renderer, "verify"), patch.object(sys, "stdout", io.StringIO()), \
+                patch.object(smoke, "startup_quality", side_effect=lambda root: order.append("quality")), \
+                patch.object(smoke, "read_startup_limits", side_effect=lambda root: order.append("limits")), \
+                patch.object(smoke, "sandbox", side_effect=RuntimeError("stop before launch")):
+            for enabled in (False, True):
+                order.clear()
+                with self.assertRaisesRegex(RuntimeError, "stop before launch"):
+                    smoke.run(Path("/unused"), True, True, startup_dir="/unused",
+                              read_quality=enabled, read_limits=True)
+                self.assertEqual(order, ["quality","limits"] if enabled else ["limits"])
+
+    def test_quality_meta_is_bounded_and_excludes_ids_and_file_details(self):
+        sample = {"sessionId":"12345678-1000-7000-8000-000000000001",
+                  "contextTokens":1200,"contextWindow":5000,"totalTokens":10000,
+                  "quality":{"score":83,"grade":"A","curve":"astra-proxy","observedAtMs":12345},
+                  "notes":"private"}
+        html = lab.renderer.quality_meta(sample)
+        self.assertNotIn(sample["sessionId"].encode(), html)
+        self.assertNotIn(b"private", html)
+        self.assertEqual(lab.renderer.quality_meta(None),b"")
+        for field, value in (("grade","'"), ("curve", "<script>"), ("score", True), ("score", float("inf"))):
+            with self.assertRaises(ValueError):
+                lab.renderer.quality_meta({**sample,"quality":{**sample["quality"],field:value}})
+
+    def test_startup_pin_requires_explicit_binding_and_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "profile/.codex").mkdir(parents=True)
+            anchor = root / "profile/Tokenstand.json"
+            anchor.write_bytes(b"synthetic fixture\n")
+            anchor.chmod(0o600)
+            pin = root / ".quality-anchor"
+            with patch("metrics.startup_quality",return_value={"verified":True}) as read, \
+                    patch.object(lab.renderer,"quality_meta"):
+                self.assertIsNone(smoke.startup_quality(root))
+                read.assert_not_called()
+                self.assertTrue(smoke.startup_quality(root,bind=True))
+                self.assertEqual(pin.stat().st_mode & 0o777, 0o600)
+                expected = lab.sha(anchor)
+                self.assertEqual(json.loads(pin.read_bytes()),expected)
+                anchor.write_bytes(b"other")
+                read.reset_mock()
+                self.assertIsNone(smoke.startup_quality(root,bind=True))
+                read.assert_not_called()
+                self.assertEqual(json.loads(pin.read_bytes()),expected)
+                smoke.startup_quality(root)
+                read.assert_called_with(root / "profile/.codex",expected_anchor=expected)
+
     def test_quota_markup_contains_only_fixed_numeric_fields(self):
         quota = {"week":{"percentUsed":25,"observedAtMs":1234,"resetsAtMs":None,
                          "detail":"private"},"accountId":"private"}
@@ -147,7 +200,8 @@ class PreviewStatus(unittest.TestCase):
     def test_network_opt_in_is_required_for_quota(self):
         self.assertNotIn("--share-net", smoke.sandbox("/example",False))
         with patch.object(smoke, "read_startup_limits") as read:
-            for args in (["--read-limits"], ["--read-limits","--components"], ["--read-limits","--wayland"]):
+            for args in (["--read-limits"], ["--read-limits","--components"], ["--read-limits","--wayland"],
+                         ["--bind-quality","--wayland"], ["--read-quality"], ["--read-quality","--wayland","--probe"]):
                 with patch.object(sys, "argv", ["smoke.py","--root","/unused",*args]), \
                         patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as exc:
                     import runpy

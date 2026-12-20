@@ -104,12 +104,13 @@ def open_readonly(path):
     return stream
 
 
-def indexed_path(home, sid):
+def indexed_path(home, sid, *, sole=None):
     # A reverted thread can have a new rollout UUID. Only the exact DB
     # mapping plus matching session_meta.id can establish that binding.
-    versions = {int(p.stem[6:]): p for p in home.glob("state_*.sqlite")
-                if re.fullmatch(r"state_[0-9]+", p.stem)}
-    for _, db in sorted(versions.items(), reverse=True):
+    entries = home.iterdir() if sole is not None else home.glob("state_*.sqlite")
+    versions = [(int(p.stem[6:]), p) for p in entries
+                if re.fullmatch(r"state_[0-9]+\.sqlite", p.name)]
+    for _, db in sorted(versions, reverse=True):
         with open_readonly(db) as f:
             wal = f.read(20)[18:20] == b"\x02\x02"
         # mode=ro can create missing WAL sidecars in a writable directory.
@@ -122,8 +123,16 @@ def indexed_path(home, sid):
         with codex_state._ro_connect(db) as conn:
             conn.execute("PRAGMA trusted_schema = OFF")
             if "rollout_path" not in codex_state._table_columns(conn, "threads"):
+                if sole is not None:
+                    raise ValueError
                 continue
             rows = conn.execute("SELECT rollout_path FROM threads WHERE id=? LIMIT 2", (sid,)).fetchall()
+            if sole is not None:
+                # Check every state index, without fetching any other IDs or paths.
+                if (len(rows) != 1 or rows[0][0] != str(sole) or
+                        conn.execute("SELECT 1 FROM threads WHERE id IS NOT ? LIMIT 1", (sid,)).fetchone()):
+                    raise ValueError
+                continue
         if rows:
             if len(rows) != 1 or not isinstance(rows[0][0], str):
                 raise ValueError
@@ -133,7 +142,7 @@ def indexed_path(home, sid):
             ) or path.resolve() != path:
                 raise ValueError
             return path
-    return None
+    return sole if versions else None
 
 
 def locate(home, sid):
@@ -418,7 +427,7 @@ class Cursor:
                 self.gap()
         self.previous_compacted = family == "compacted"
 
-    def read(self, stream, info):
+    def read(self, stream, info, *, expected_start=None):
         stream.seek(self.offset)
         if not self.offset:
             line = stream.readline(MAX_LINE + 1)
@@ -428,6 +437,9 @@ class Cursor:
             if header.get("type") != "session_meta":
                 raise ValueError
             self.event(header)
+            if expected_start is not None and (self.values["startedAtMs"] != expected_start
+                                               or self.values["status"] != "ok"):
+                raise ValueError
             self.offset = stream.tell()
         if info.st_size - self.offset > codex.MAX_PARSE_FILE_BYTES:
             self.gap()
@@ -538,6 +550,103 @@ class Reader:
             return result
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             return empty(sid, "unavailable")
+
+
+def _file_version(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+
+
+def _startup_rollout(home, sid):
+    """Inspect names and state indexes first, never open a second transcript."""
+    def files(directory):
+        # Unlike rglob, inspection failures must not hide other rollouts.
+        for path in directory.iterdir():
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError
+            if stat.S_ISDIR(info.st_mode):
+                yield from files(path)
+            elif path.suffix == ".jsonl":
+                yield path, info
+
+    match = None
+    for folder in ("sessions", "archived_sessions"):
+        root = home / folder
+        try:
+            info = root.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError
+        for path, info in files(root):
+            parsed = ROLLOUT.fullmatch(path.name)
+            if (match or not parsed or parsed[1] != sid or not path.name.startswith("rollout-")
+                    or not regular(path) or not 0 < info.st_size <= codex.MAX_PARSE_FILE_BYTES):
+                raise ValueError
+            match = path, _file_version(info)
+    if not match:
+        raise ValueError
+    indexed_path(home, sid, sole=match[0])
+    return match
+
+
+def _unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def startup_quality(home, *, expected_anchor=None):
+    """Explicit, single-thread lab preview. The anchor chooses the ID, never the score."""
+    try:
+        home = Path(home)
+        reader = Reader(home, quality=True)
+        if (home.parent.parent.stat().st_mode & 0o077
+                or any(p.stat().st_uid != os.getuid() for p in (home.parent, home.parent.parent))):
+            return None
+        anchor = home.parent / "Tokenstand.json"
+        with open_readonly(anchor) as saved:
+            info = os.fstat(saved.fileno())
+            version = _file_version(info)
+            if stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 16_384:
+                return None
+            raw = saved.read(info.st_size + 1)
+            if (len(raw) != info.st_size or version != _file_version(anchor.lstat())
+                    or (expected_anchor is not None and hashlib.sha256(raw).hexdigest() != expected_anchor)):
+                return None
+            data = obj(json.loads(raw, object_pairs_hook=_unique_keys))
+        sid = data.get("sessionId")
+        prior = obj(data.get("quality"))
+        counters = ("contextTokens", "contextWindow", "totalTokens")
+        if (not isinstance(sid, str) or not UUID.fullmatch(sid)
+                or data.keys() != empty(sid, "ok").keys() or data["status"] != "ok"
+                or not all(count(data[k]) for k in counters)
+                or not count(data["startedAtMs"]) or not count(prior.get("observedAtMs"))
+                or not number(prior.get("score"), 100) or prior.get("grade") not in ("S", "A", "B", "C", "D", "F")
+                or prior.keys() - {"score", "grade", "observedAtMs", "curve"}
+                or prior.get("curve") not in (None, "astra-proxy", "proxy")):
+            return None
+        path, bound = _startup_rollout(home, sid)
+        with open_readonly(path) as stream:
+            info = os.fstat(stream.fileno())
+            if bound != _file_version(info) or version != _file_version(anchor.lstat()):
+                return None
+            # Cursor checks the raw session_meta.id before processing messages.
+            # Do not call snapshot(), which would also read optimizer caches.
+            cursor = Cursor(path, sid, info)
+            cursor.read(stream, info, expected_start=data["startedAtMs"])
+            values = cursor.values
+            if (not all(count(values[k]) for k in counters) or values["totalTokens"] < data["totalTokens"]
+                    or not cursor.valid(path, stream, path.lstat())):
+                return None
+            quality = reader.sample(cursor, stream, info, time.time_ns() // 1_000_000)
+            if (not quality or version != _file_version(anchor.lstat())
+                    or _startup_rollout(home, sid) != (path, bound)):
+                return None
+            return {"sessionId": sid, **{k: values[k] for k in counters}, "quality": quality}
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError, sqlite3.Error, subprocess.SubprocessError):
+        return None
 
 
 def requests(stream):

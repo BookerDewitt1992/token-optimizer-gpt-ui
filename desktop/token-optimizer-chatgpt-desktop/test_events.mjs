@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -212,6 +213,48 @@ test('Stored numbers never restore limits, tools or stale fill after a compactio
   sessions.receive(tokens(A,500),owner,now+2)
   assert.equal(snapshot().contextPercent,10)
   assert.equal(snapshot().rememberedAtMs,undefined)
+})
+
+const launch = [createHash('sha256').update(A).digest('hex'),1250,5000,10000,now,84,'A','astra-proxy']
+test('Launch quality matches only the approved active thread, never the home view or another chat', async () => {
+  const sessions = new Sessions()
+  assert.ok(sessions.initializeQuality(launch, now))
+  assert.equal(await sessions.matchQuality(null),false)
+  assert.equal(await sessions.matchQuality(B),false)
+  assert.equal(sessions.snapshot(A).quality,undefined)
+  assert.ok(await sessions.matchQuality(A))
+  assert.equal(sessions.snapshot(A).quality.score,84)
+  assert.equal(sessions.snapshot(A).quality.startup,true)
+  assert.equal(sessions.snapshot(B).quality,undefined)
+  assert.equal(sessions.snapshot(null).quality,undefined)
+  assert.equal(sessions.snapshot(A).totalTokens,undefined)
+  sessions.receive(tokens(A),owner,now+1)
+  assert.equal(sessions.snapshot(A).quality.curve,'astra-proxy')
+  sessions.receive(tokens(A,1400,13000),owner,now+2)
+  sessions.receive(tokens(A),owner,now+3)
+  assert.equal(sessions.snapshot(A).quality,undefined)
+})
+
+test('A pending digest cannot restore launch quality after logout, compaction or newer saved counters', async () => {
+  for (const kind of ['account/updated','thread/compacted','stored']) {
+    const sessions = new Sessions()
+    sessions.initializeQuality(launch,now)
+    const ready = sessions.matchQuality(A)
+    if (kind !== 'stored') sessions.receive(message(kind,{threadId:A,turnId:'one'}),owner,now+1)
+    await ready
+    const stored = kind === 'stored' ? {contextTokens:null,observedAtMs:now+2} : null
+    assert.equal(sessions.snapshot(A,null,stored).quality,undefined)
+    assert.equal(await sessions.matchQuality(A),false)
+  }
+})
+
+test('Invalid, stale and unsolicited startup fields fail closed', () => {
+  for (const [i,value] of [[0,A],[1,6000],[2,0],[3,false],[4,now+1],[4,now-120001],[5,NaN],[5,101],
+      [6,'<script>'],[7,'invalid'],[8,'extra']]) {
+    const bad = launch.slice()
+    bad[i] = value
+    assert.equal(new Sessions().initializeQuality(bad,now),false)
+  }
 })
 
 test('A proxy score is identified as such and expires on a later context', () => {

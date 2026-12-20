@@ -1,4 +1,5 @@
 """Integration and unit tests. Every process reads a fresh synthetic CODEX_HOME."""
+import hashlib
 import io
 import json
 import os
@@ -512,6 +513,128 @@ class MetricsTests(unittest.TestCase):
         self.assertFalse((self.root / "missing").exists())
         with self.assertRaises(ValueError):
             publish.export_once(self.home, self.snapshot(B))
+
+    def startup_fixture(self):
+        self.home.parent.parent.chmod(0o700)
+        path = self.rollout(A, row("user_message", message=PRIVATE), event(), model="gpt-6.3-astra",
+                            git={"branch": "old-branch"})
+        sample = self.snapshot()
+        sample["quality"] = {"score": 17, "grade": "F", "observedAtMs": NOW, "curve": "astra-proxy"}
+        publish.export_once(self.home, sample)
+        return path, self.home.parent / "Tokenstand.json"
+
+    def test_startup_scores_only_the_bound_thread_without_importing_old_values(self):
+        path, anchor = self.startup_fixture()
+        digest = hashlib.sha256(anchor.read_bytes()).hexdigest()
+        append(path, event(5000, total=34000))
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        with patch.object(metrics, "optimizer_data", side_effect=AssertionError):
+            update = metrics.startup_quality(self.home, expected_anchor=digest)
+        self.assertEqual(set(update), {"sessionId", "contextTokens", "contextWindow", "totalTokens", "quality"})
+        self.assertEqual((update["sessionId"], update["contextTokens"], update["contextWindow"],
+                          update["totalTokens"]), (A, 6000, 10000, 34000))
+        self.assertEqual(update["quality"], {"score": 100, "grade": "S", "curve": "astra-proxy",
+                                             "observedAtMs": update["quality"]["observedAtMs"]})
+        self.assertNotIn(PRIVATE, json.dumps(update))
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_startup_rejects_changed_anchor_before_any_rollout_search(self):
+        _, anchor = self.startup_fixture()
+        raw = anchor.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        with patch.object(metrics, "_startup_rollout", side_effect=AssertionError):
+            anchor.write_bytes(raw.rstrip())
+            self.assertIsNone(metrics.startup_quality(self.home, expected_anchor=digest))
+            anchor.write_bytes(raw)
+            self.assertIsNone(metrics.startup_quality(self.home, expected_anchor=""))
+            anchor.chmod(0o644)
+            self.assertIsNone(metrics.startup_quality(self.home))
+            anchor.chmod(0o600)
+            for record in (raw.replace(b'{', b'{"status":"ok",', 1), b"{}",
+                           json.dumps({**json.loads(raw), "quality": None}).encode(), b"x" * 17000):
+                anchor.write_bytes(record)
+                self.assertIsNone(metrics.startup_quality(self.home))
+            anchor.write_bytes(raw)
+            target = anchor.with_suffix(".other")
+            os.link(anchor, target)
+            self.assertIsNone(metrics.startup_quality(self.home))
+            anchor.unlink()
+            anchor.symlink_to(target)
+            self.assertIsNone(metrics.startup_quality(self.home))
+            anchor.unlink()
+            self.assertIsNone(metrics.startup_quality(self.home))
+
+    def test_startup_rejects_other_rollouts_even_in_archive_before_open(self):
+        path, anchor = self.startup_fixture()
+        other = self.rollout(B, event())
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        with patch.object(metrics, "open_readonly", wraps=metrics.open_readonly) as opened:
+            self.assertIsNone(metrics.startup_quality(self.home))
+            other.rename(archive / other.name)
+            self.assertIsNone(metrics.startup_quality(self.home))
+            (archive / other.name).unlink()
+            (archive / "alias").symlink_to(self.sessions)
+            self.assertIsNone(metrics.startup_quality(self.home))
+            (archive / "alias").unlink()
+            path.rename(other)
+            self.assertIsNone(metrics.startup_quality(self.home))
+            self.assertTrue(all(call.args == (anchor,) for call in opened.call_args_list))
+
+    def test_startup_requires_matching_indexes_and_never_repairs_missing_wal_files(self):
+        path, _ = self.startup_fixture()
+        database = self.home / "state_10.sqlite"
+        conn = sqlite3.connect(database)
+        try:
+            conn.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT)")
+            conn.execute("INSERT INTO threads VALUES (?,?)", (A, str(path)))
+            conn.commit()
+            self.assertEqual(metrics.startup_quality(self.home)["sessionId"], A)
+            with patch.object(metrics.Cursor, "read", side_effect=AssertionError):
+                conn.execute("INSERT INTO threads VALUES (?,?)", (B, str(path)))
+                conn.commit()
+                self.assertIsNone(metrics.startup_quality(self.home))
+                conn.execute("DELETE FROM threads WHERE id=?", (B,))
+                conn.execute("UPDATE threads SET rollout_path=?", (str(path.with_name(B + ".jsonl")),))
+                conn.commit()
+                self.assertIsNone(metrics.startup_quality(self.home))
+                conn.execute("DELETE FROM threads")
+                conn.commit()
+                self.assertIsNone(metrics.startup_quality(self.home))
+            conn.execute("INSERT INTO threads VALUES (?,?)", (A, str(path)))
+            conn.commit()
+            conn.execute("PRAGMA journal_mode=WAL").fetchall()
+        finally:
+            conn.close()
+        original = database.read_bytes()
+        with patch.object(metrics.codex_state, "_ro_connect", side_effect=AssertionError):
+            self.assertIsNone(metrics.startup_quality(self.home))
+        self.assertEqual(original, database.read_bytes())
+        self.assertEqual(list(self.home.glob("state_*")), [database])
+
+    def test_startup_rejects_foreign_header_incomplete_context_and_changed_profile(self):
+        path, _ = self.startup_fixture()
+        raw = path.read_bytes()
+        with patch.object(metrics, "score_rollout", side_effect=AssertionError):
+            path.write_bytes(raw.replace(A.encode(), B.encode()))
+            self.assertIsNone(metrics.startup_quality(self.home))
+            path.write_bytes(raw.replace(str(EPOCH - 10).encode(), str(EPOCH - 5).encode()))
+            with patch.object(metrics, "usage", side_effect=AssertionError):
+                self.assertIsNone(metrics.startup_quality(self.home))
+            path.write_bytes(raw + b'{"payload":')
+            self.assertIsNone(metrics.startup_quality(self.home))
+            path.write_bytes(raw)
+            append(path, row(None, "compacted"))
+            self.assertIsNone(metrics.startup_quality(self.home))
+        path.write_bytes(raw)
+
+        def create_second_thread(*args):
+            self.rollout(B, event())
+            return {"score": 80, "grade": "A", "observedAtMs": NOW}
+
+        with patch.object(metrics, "score_rollout", side_effect=create_second_thread) as scorer:
+            self.assertIsNone(metrics.startup_quality(self.home))
+            scorer.assert_called_once()
 
     def test_publisher_rejects_bad_permissions_symlinks_and_conflicting_writer(self):
         folder = self.home / "token-optimizer-ui"

@@ -86,6 +86,44 @@ function fromMeasurement(file, id) {
 export class Sessions {
   #threads = new Map()
   #limits = null
+  #launch = null
+
+  initializeQuality(data, now = Date.now()) {
+    if (this.#launch || !Array.isArray(data) || data.length !== 8) return false
+    const [key, contextTokens, contextWindow, totalTokens, observedAtMs, score, grade, curve] = data
+    if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key) ||
+        ![contextTokens,contextWindow,totalTokens].every(n => count(n) > 0) || contextTokens > contextWindow ||
+        !epochMs(observedAtMs) || observedAtMs > now || now - observedAtMs > 120000 ||
+        !Number.isFinite(score) || score < 0 || score > 100 || !['S','A','B','C','D','F'].includes(grade) ||
+        ![null,'proxy','astra-proxy'].includes(curve)) return false
+    this.#launch = { key, contextTokens, contextWindow, totalTokens,
+      quality:{score, grade, curve, observedAtMs, startup:true} }
+    return true
+  }
+
+  async matchQuality(id) {
+    const pending = this.#launch
+    if (!pending || !isId(id) || pending.id) return false
+    try {
+      const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id))
+      const key = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,'0')).join('')
+      if (this.#launch !== pending || pending.key !== key) return false
+      pending.id = id
+      return true
+    } catch { return false }
+  }
+
+  #checkLaunch(id, values) {
+    const start = this.#launch
+    if (start?.id !== id) return
+    // A replay of exactly the same token usage on resume is common.
+    // Any different context, a compaction, or a later invalidation wins.
+    if (values.compactions || (values.rememberedAtMs > start.quality.observedAtMs && values.contextTokens == null) ||
+        ['contextTokens','contextWindow','totalTokens'].some(k => values[k] != null && values[k] !== start[k])) {
+      this.#launch = null
+    }
+  }
+
   initializeLimits(values, now = Date.now()) {
     if (this.#limits || !Array.isArray(values) || values.length !== 2) return false
     const [fiveHour, week] = values.map((entry,i) => {
@@ -128,6 +166,7 @@ export class Sessions {
     const { method, params: p } = m
     if (method === 'account/updated' || method === 'account/login/completed') {
       this.#threads.clear()
+      this.#launch = null
       this.#limits = null
       return true
     }
@@ -187,6 +226,7 @@ export class Sessions {
       }
     }
     live.lastEventAtMs = now
+    this.#checkLaunch(id, live)
     return true
   }
 
@@ -238,12 +278,16 @@ export class Sessions {
       values.rememberedAtMs = rememberedAt
     }
     values.usageAtMs = Math.max(contextAt, totalAt, rememberedAt ?? 0) || null
+    if (!saved) {
+      this.#checkLaunch(id, values)
+      if (this.#launch?.id === id) values.quality = { ...this.#launch.quality }
+    }
     // Never present a score from a previous context as current after another
     // request or compaction. Ignore unrelated file timestamps for this check.
     const sameSample = saved?.contextTokens != null && saved.totalTokens != null &&
       saved.contextTokens === values.contextTokens && saved.contextWindow === values.contextWindow &&
       saved.totalTokens === values.totalTokens
-    if (values.quality && values.quality.observedAtMs && !sameSample &&
+    if (saved && values.quality && values.quality.observedAtMs && !sameSample &&
         values.quality.observedAtMs < Math.max(record?.contextAt ?? 0, rememberedAt ?? 0)) values.quality = null
     values.contextPercent = values.contextTokens != null && values.contextWindow
       ? values.contextTokens / values.contextWindow * 100 : null

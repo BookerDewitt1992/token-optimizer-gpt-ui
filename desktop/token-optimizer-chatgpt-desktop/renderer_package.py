@@ -160,7 +160,24 @@ def quota_meta(limits):
     return b'<meta name="token-optimizer-limits" content="' + encoded + b'">'
 
 
-def build(source, destination, extra, *, limits=None):
+def quality_meta(sample):
+    """Only for the temporary launch copy. Keep the UUID and the report out."""
+    if sample is None:
+        return b""
+    sid, q = sample["sessionId"], sample["quality"]
+    counts = [sample[k] for k in ("contextTokens", "contextWindow", "totalTokens")]
+    if (not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", sid)
+            or any(type(n) is not int or not 0 < n < 2**53 for n in [*counts, q["observedAtMs"]])
+            or counts[0] > counts[1] or type(q["score"]) not in (int, float) or not 0 <= q["score"] <= 100
+            or q["grade"] not in ("S", "A", "B", "C", "D", "F")
+            or q.get("curve") not in (None, "proxy", "astra-proxy")):
+        raise ValueError("Unzulässige Startbewertung")
+    values = [digest(sid.encode("ascii")), *counts, q["observedAtMs"], q["score"], q["grade"], q.get("curve")]
+    encoded = json.dumps(values, separators=(",", ":"), allow_nan=False).encode("ascii")
+    return b"<meta name=\"token-optimizer-quality\" content='" + encoded + b"'>"
+
+
+def build(source, destination, extra, *, limits=None, quality=None):
     """Repackage only an already pinned renderer in a new, empty file.
 
     Keep the app host, original CSP, executable and all security settings intact.
@@ -173,7 +190,7 @@ def build(source, destination, extra, *, limits=None):
         index = read_entry(inp, base, table[INDEX])
         if index.count(b"</head>") != 1 or TAG in index:
             raise ValueError("Unerwarteter Renderer-Einstieg")
-        additions = {INDEX:index.replace(b"</head>", quota_meta(limits) + TAG + b"</head>"), **extra}
+        additions = {INDEX:index.replace(b"</head>", quota_meta(limits) + quality_meta(quality) + TAG + b"</head>"), **extra}
         container = header["files"]["webview"]["files"]["assets"]["files"]
         if "token-optimizer" in container:
             raise ValueError("Ressourcen bereits vorhanden")

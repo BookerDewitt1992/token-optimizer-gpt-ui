@@ -2,9 +2,11 @@
 """Start a verified test copy in a Linux sandbox. Offline and headless by default."""
 import argparse
 import fcntl
+import json
 import os
 from pathlib import Path
 import signal
+import stat
 import shutil
 import subprocess
 import sys
@@ -46,6 +48,41 @@ def read_startup_limits(root):
     return quota.read_limits(cmd, env)
 
 
+def startup_quality(root, *, bind=False):
+    """Bind one explicit export once. Fail closed if it ever changes."""
+    import metrics
+    home = root / "profile/.codex"
+    pin = root / ".quality-anchor"
+    try:
+        if bind:
+            if pin.exists() or pin.is_symlink():
+                return None
+            with metrics.open_readonly(home.parent / "Tokenstand.json") as stream:
+                info = os.fstat(stream.fileno())
+                if stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 16384:
+                    return None
+                raw = stream.read(16385)
+            if len(raw) != info.st_size:
+                return None
+            expected = install.renderer.digest(raw)
+        else:
+            with metrics.open_readonly(pin) as stream:
+                if stat.S_IMODE(os.fstat(stream.fileno()).st_mode) != 0o600:
+                    return None
+                expected = json.loads(stream.read(128))
+            if not isinstance(expected, str) or len(expected) != 64:
+                return None
+        sample = metrics.startup_quality(home, expected_anchor=expected)
+        if sample:
+            install.renderer.quality_meta(sample)
+            if bind:
+                with os.fdopen(os.open(pin, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+                    json.dump(expected, stream)
+        return sample
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
+        return None
+
+
 def ui_status(line):
     """Only allow constant status labels out of the preview's output pipe."""
     if b"asar" in line.lower() and b"integrity" in line.lower():
@@ -53,6 +90,7 @@ def ui_status(line):
     for label in ("renderer ready", "composer mounted", "home in viewport", "quota reply received",
                   "weekly gauge ready", "weekly gauge empty",
                   "measurement connected", "measurement rejected", "quality in dashboard",
+                  "startup quality visible",
                   "thread in viewport", "chatgpt in viewport", "band outside viewport"):
         if b'"token-optimizer: ' + label.encode("ascii") + b'"' in line:
             return label
@@ -83,7 +121,8 @@ def interactive(cmd, env):
             raise ValueError("Testfenster mit Fehler beendet")
 
 
-def run(root, graphical=False, online=False, probe=False, testdir=None, status_only=False, startup_dir=None):
+def run(root, graphical=False, online=False, probe=False, testdir=None, status_only=False, startup_dir=None,
+        *, read_limits=False, read_quality=False):
     install.check_package()
     data = install.verify_lab(root)
     install.check_engine(root / "image")
@@ -96,28 +135,38 @@ def run(root, graphical=False, online=False, probe=False, testdir=None, status_o
     renderer = install.renderer
     assets = renderer.assets()
     renderer.verify(app / install.WEB, assets)
-    limits = None
+    limits = quality = None
     if startup_dir:
-        if not (graphical and online) or probe or testdir:
-            raise ValueError("Limitabruf nur beim manuellen Online-Start")
-        limits = read_startup_limits(root)
-        print("Startkontingent empfangen" if limits else "Kein Startkontingent verfügbar", flush=True)
+        if not graphical or probe or testdir or (read_limits and not online):
+            raise ValueError("Startwerte nur in der manuellen Vorschau")
+        # Check the closed profile before spinning up another app-server.
+        # Its shutdown can remove SQLite WAL sidecars used for the identity
+        # check. Do not repair those files or drop the identity check.
+        if read_quality:
+            quality = startup_quality(root)
+            print("Lokale Startbewertung ermittelt" if quality else "Keine eindeutige Startbewertung", flush=True)
+        if read_limits:
+            limits = read_startup_limits(root)
+            print("Startkontingent empfangen" if limits else "Kein Startkontingent verfügbar", flush=True)
     if testdir:
         if graphical or online:
             raise ValueError("Komponententests nur ohne Fenster und Netzwerk")
         limits = {"week":{"percentUsed":12.5, "resetsAtMs":None, "observedAtMs":time.time_ns() // 1_000_000}}
+        quality = {"sessionId":"00000000-0000-7000-8000-000000000001",
+                   "contextTokens":5000,"contextWindow":10000,"totalTokens":99000,
+                   "quality":{"score":83,"grade":"A","curve":"astra-proxy","observedAtMs":time.time_ns() // 1_000_000}}
         script = assets[renderer.BAND]
         suffix = b"\n})()\n\n})()\n"
         if not script.endswith(suffix):
             raise ValueError("Unbekanntes Bundle")
         assets[renderer.BAND] = script[:-len(suffix)] + (install.HERE / "test_native.js").read_bytes() + suffix
-    if testdir or limits:
+    if testdir or limits or quality:
         original = root / "image/original-webview.asar"
         if install.sha(original) != install.PIN[install.WEB]:
             raise ValueError("Backup nicht verifiziert")
         dest = Path(testdir or startup_dir) / "app"
         shutil.copytree(app, dest, ignore=shutil.ignore_patterns("webview.asar"))
-        renderer.build(original, dest / install.WEB, assets, limits=limits)
+        renderer.build(original, dest / install.WEB, assets, limits=limits, quality=quality)
         app = dest
     # The smoke test is offline and ephemeral. A separately requested Wayland
     # preview shares only the test profile and display socket by default.
@@ -183,10 +232,16 @@ if __name__ == "__main__":
     parser.add_argument("--wayland", action="store_true", help="Separate graphical preview with the persistent lab profile")
     parser.add_argument("--online", action="store_true", help="Allow the Wayland preview to use normal host networking")
     parser.add_argument("--read-limits", action="store_true", help="Read Codex quota windows once before opening the online test window")
+    parser.add_argument("--bind-quality", action="store_true", help="Bind the one approved test export without opening a window")
+    parser.add_argument("--read-quality", action="store_true", help="Re-evaluate only the bound local test thread at launch")
     parser.add_argument("--ui-status", action="store_true", help="Show only fixed renderer and window status labels during manual testing")
     parser.add_argument("--probe", action="store_true", help="End the offline graphical test after 18 s")
     parser.add_argument("--components", action="store_true", help="Second disposable image with a synthetic Shadow DOM test")
     args = parser.parse_args()
+    if args.bind_quality and any((args.wayland,args.online,args.read_limits,args.read_quality,args.ui_status,args.probe,args.components)):
+        parser.error("--bind-quality wird allein mit --root verwendet")
+    if args.read_quality and (not args.wayland or args.components or args.probe):
+        parser.error("--read-quality ist nur für die manuelle Vorschau verfügbar")
     if args.read_limits and (not args.online or not args.wayland or args.components or args.probe):
         parser.error("--read-limits benötigt die manuelle Online-Vorschau")
     if args.ui_status and (not args.wayland or args.probe or args.components):
@@ -199,9 +254,17 @@ if __name__ == "__main__":
         marker = install.validate_root(args.root, False)
         with marker.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            if args.read_limits:
+            if args.bind_quality:
+                install.check_package()
+                install.verify_lab(args.root)
+                install.check_engine(args.root / "image")
+                if not startup_quality(args.root, bind=True):
+                    sys.exit("Keine eindeutige neue Bindung möglich.")
+                print("Einzelner Testchat für die lokale Qualitätsberechnung gebunden.")
+            elif args.read_limits or args.read_quality:
                 with tempfile.TemporaryDirectory(dir=args.root) as startup:
-                    run(args.root, True, True, status_only=args.ui_status, startup_dir=startup)
+                    run(args.root, True, args.online, status_only=args.ui_status, startup_dir=startup,
+                        read_limits=args.read_limits, read_quality=args.read_quality)
             elif args.components:
                 with tempfile.TemporaryDirectory() as testdir:
                     run(args.root, args.wayland, args.online, args.probe, testdir)

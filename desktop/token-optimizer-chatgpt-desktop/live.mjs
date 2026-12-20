@@ -60,7 +60,7 @@ function createLiveView(dialog) {
       tools:exact(s.toolCalls), compactions:exact(s.compactions), age, branch,
       quality:score == null ? dash : (s.quality.curve ? '≈ ' : '') + score + ' / 100', saved:exact(s.measuredSavings),
       estimated:exact(s.estimatedSavings), checkpoints:exact(s.checkpoints),
-      fileStatus,
+      fileStatus:fileStatus || (s.quality?.startup ? 'Beim Start lokal für diesen Testchat ermittelt.' : ''),
       qualityInfo:score == null ? s.fromFile
         ? 'Keine aktuelle Bewertung für diesen Kontext. Eine neue Auswertung ist erforderlich.'
         : 'Wähle Tokenstand.json oder die Messdatei dieses Chats. Die Datei bleibt lokal.'

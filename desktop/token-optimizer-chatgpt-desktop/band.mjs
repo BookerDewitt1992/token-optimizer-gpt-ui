@@ -147,6 +147,7 @@ function mount({ parent, chat, home, id }) {
   dialog.onclose = () => { if (!dialog.open) closeDashboard() }
   let previousPose, file, handle, watching, weeklyGauge, revision = 0, checking = false, reload = false
   let qualityVisible = false
+  let startupVisible = false
   let expires = 0
   function clearHandoff(message = '') {
     expires = 0
@@ -265,7 +266,8 @@ function mount({ parent, chat, home, id }) {
     $('.bind').textContent = file ? 'Messdatei trennen' : 'Messdatei verbinden'
     $('.remember').hidden = $('.privacy').hidden = !id
     $('.remember').setAttribute('aria-pressed', usageHistory.enabled())
-    $('.note').textContent = [proxy ? '≈ Kontextqualität mit unkalibrierter GPT-5.5-Vergleichskurve geschätzt.' : '',
+    $('.note').textContent = [s.quality?.startup ? 'Kontextqualität beim Start lokal ermittelt.' : '',
+      proxy ? '≈ Kontextqualität mit unkalibrierter GPT-5.5-Vergleichskurve geschätzt.' : '',
       s.rememberedAtMs ? 'Gespeicherte Tokenwerte vom ' + time(s.rememberedAtMs) + '.' : '',
       note || (!id ? '' : 'Tool-Aufrufe und Kompaktierungen ab Beobachtungsbeginn. Optional eine passende Messdatei auswählen.')].filter(Boolean).join(' ')
     if (liveView && !liveView.node.hidden) liveView.update(s, {
@@ -274,6 +276,17 @@ function mount({ parent, chat, home, id }) {
     const showingQuality = !!liveView && !liveView.node.hidden && score !== null
     if (showingQuality && !qualityVisible) console.info('token-optimizer: quality in dashboard')
     qualityVisible = showingQuality
+    if (!startupVisible && s.quality?.startup) {
+      startupVisible = true
+      requestAnimationFrame(() => {
+        const el = $('.quality b')
+        const rect = el.getBoundingClientRect()
+        if (host.isConnected && el.textContent !== dash && rect.width && rect.height &&
+            rect.bottom > 0 && rect.top < innerHeight && el.checkVisibility({opacityProperty:true,visibilityProperty:true})) {
+          console.info('token-optimizer: startup quality visible')
+        }
+      })
+    }
     $('.slim').setAttribute('aria-pressed', !!opts.slim)
     $('.motion').hidden = still.matches
     $('.motion').setAttribute('aria-pressed', !opts.still)
@@ -371,6 +384,7 @@ function mount({ parent, chat, home, id }) {
   else parent.append(host)
   rememberLive(id)
   draw()
+  if (id) sessions.matchQuality(id).then(matched => { if (matched && host.isConnected) draw() })
   return { parent, chat, home, id, host, draw, remove() {
     clearInterval(timer)
     clearHandoff()
@@ -423,6 +437,11 @@ function schedule() {
 }
 function start() {
   console.info('token-optimizer: renderer ready')
+  const score = document.head.querySelector('meta[name="token-optimizer-quality"]')
+  if (score) {
+    score.remove()
+    try { sessions.initializeQuality(JSON.parse(score.content)) } catch {}
+  }
   const initial = document.head.querySelector('meta[name="token-optimizer-limits"]')
   if (initial) {
     initial.remove()

@@ -25,6 +25,8 @@
     band = mount(home)
     assert(band.host.shadowRoot.querySelector('.week b').textContent === '13 %')
     assert(!document.head.querySelector('meta[name="token-optimizer-limits"]'))
+    assert(!document.head.querySelector('meta[name="token-optimizer-quality"]'))
+    assert(band.host.shadowRoot.querySelector('.quality b').textContent === '–')
     const rect = band.host.getBoundingClientRect()
     assert(rect.height > 0 && rect.bottom <= input.getBoundingClientRect().top)
     assert(band.host.shadowRoot.querySelector('.bind').hidden)
@@ -36,6 +38,9 @@
     band = mount(find())
     const ui = band.host.shadowRoot
     assert(ui.querySelector('.context b').textContent === '–')
+    for (let i=0;i<30 && ui.querySelector('.quality b').textContent !== '≈ 83';i++)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    assert(ui.querySelector('.quality b').textContent === '≈ 83')
     for (let i=1;i<=5;i++) {
       const data = {type:'mcp-notification',hostId:'local',method:'thread/tokenUsage/updated',
         params:{threadId:id,tokenUsage:{last:{totalTokens:1000*i},modelContextWindow:10000,total:{totalTokens:99000}}}}
@@ -43,6 +48,7 @@
       band.draw()
     }
     assert(ui.querySelector('.context b').textContent === '50 %')
+    assert(ui.querySelector('.quality b').textContent === '–')
     assert(ui.querySelector('.pet svg'))
     ui.querySelector('.toggle').click()
     assert(!ui.querySelector('.details').hidden)
