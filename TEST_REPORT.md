@@ -1,5 +1,22 @@
 # Testbericht vom 20.12.2026
 
+## Phase 2 · Erweiterte Statusleiste und Dateiverbindungen
+
+Für den integrierten Stand nach `12f479ea` bestanden **127 Adaptertests**. Die Zahl umfasst 33 Tests der Messung, sechs der laufenden Auswertung, acht des Dashboards, sechs der Übergabe, acht des Kontingentabrufs, acht der Hooks und 20 der Installation. Dazu kommen 23 Tests der Ereignisse, zwölf des Verlaufs und drei der Anzeigelogik. Der vollständige Installationslauf vor den Nachbesserungen am Wiederverbinden und Startabruf nutzte ein leeres Profil und die mitgelieferte Runtime. Im abschließenden Lauf wurde dieser eine speicherintensive Fall ausgelassen. Die aktualisierte Vorschau durchlief erneut Installation der Oberfläche, Diagnose und nativen Komponententest. Die zusätzlichen UI-Prüfungen sind separat ausgewiesen.
+
+| Prüfung | Beobachtung |
+|---|---|
+| Firefox 153.0, Leiste | Wechsel von Chat und Fenster, sichtbare Kennzahlen bei 320 bis 910 Pixeln Fensterbreite, Leistenbreite 660 Pixel, Dark Mode, Bewegung, Umschalten zwischen Karten, Escape, Kontingentwarnung und Cache bestanden. Ein simulierter Zwischenablagezugriff kopierte ausschließlich `/compact`. Die Eingabe blieb erhalten. |
+| Dateizugriff | Ein zusätzlich simulierter, dauerhaft ausstehender Lesezugriff lässt die Note zum Ablaufzeitpunkt verschwinden. Nach dem Trennen ist eine neue Auswahl im selben Chat möglich. Die verspätete Antwort der alten Verbindung darf keine neue Verbindung entsperren. |
+| Firefox 153.0, Bericht | Elf Bereiche in der Komponente und im MCP-Dokument, lokale Dateiverbindung, Erhalt von Ansicht und Fokus, Schutz von Entwürfen, entzogene Berechtigung und verspätete Ergebnisse beim Schließen bestanden. Keine externen Anfragen. |
+| Installation | Originalprüfungen, vollständiger Zyklus einschließlich Reparatur, Rücknahme und Deinstallation erfolgreich. `update-renderer` erneuerte das Testabbild mit vorhandener Dashboard-Registrierung. Der zweite Aufruf bestätigte denselben Stand. |
+| Owl, getrennte Offline-Kopie | Beim ersten Start innerhalb der zusätzlichen Befehlssandbox endete der Prozess vor dem Renderer. Mit der vorgesehenen Bubblewrap-Isolation und leerem Profil bestanden die nativen Komponentenprüfungen. Cache, Qualität und Woche waren bei 320, 660 und 740 Pixeln messbar. Erklärungskarten, Fokus beim Wechsel zur Bewertung und alle elf Ansichten wurden mit synthetischen Daten geprüft. |
+| Angemeldete Testkopie | Das Startprotokoll bestätigte Wochenstand und sichtbare Startbewertung. Das Nutzerbild zeigte in der dunklen Kompaktansicht Kontext, die mit „≈“ markierte Note, Woche, Cache, Dashboard und Details gleichzeitig. Der separat freigegebene Messprozess hat genau eine private, aktuelle Messdatei für den gebundenen Thread veröffentlicht. |
+
+Beim ersten Neustart nach der Nachbesserung am Wiederverbinden meldete der Starter keinen eindeutigen Qualitätsstand. Die anschließende Prüfung bei geöffnetem Testprofil war erfolgreich. Der Starter wiederholt bei fehlendem Wert die unveränderte Prüfung einmal im Zeitfenster des bereits freigegebenen Kontingentabrufs. Die synthetischen Tests belegen die Reihenfolge, die Einschränkung auf beide Startoptionen und das Ausbleiben zusätzlicher Anfragen. Der nächste echte Start meldete Startbewertung, Kontingent, sichtbaren Thread und sichtbare Note. Welche der beiden Prüfungen dabei erfolgreich war, ist aus dem gefilterten Protokoll nicht ableitbar.
+
+Die Angaben zur laufenden Bewertung unterscheiden die Veröffentlichung der Datei von ihrem Import im Fenster. Die automatische Testsuite hat keine Nachricht versendet, kein Benutzerprofil verwendet und keine kostenpflichtige Kompaktierung gestartet.
+
 ## Abgleich mit 5.13.88 am 20.12.2026
 
 **Prüfstand** ist der lokale Merge `12ec122a` mit den nachfolgenden Adapteränderungen bis `15ac9565`. Öffentlicher Fork und Upstream stehen auf `356c23e4`. Die Tests der Engine liefen im temporären Archiv des Merges mit Leerzeichen im Pfad. Alle automatischen Prüfungen nutzten isolierte Profile.
@@ -93,10 +110,11 @@ Im lokalen Git-Checkout mit dem geprüften Paket ausführen. Für die vollständ
 cd desktop/token-optimizer-chatgpt-desktop
 set active "$HOME/.local/npm/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"
 python3 -I -B test_metrics.py
+python3 -I -B test_watch_quality.py
 python3 -I -B test_quota.py
 python3 -I -B test_handoff.py
 python3 -I -B test_dashboard.py
-node --test --test-isolation=none test_events.mjs test_history.mjs
+node --test --test-isolation=none test_events.mjs test_history.mjs test_insights.mjs
 for binary in /usr/lib/chatgpt/resources/codex "$active"
     env GPT_UI_TEST_APP_SERVER="$binary" python3 -I -B test_compact_hooks.py
 end

@@ -69,9 +69,23 @@ python3 -I -B "$adapter/smoke.py" --bind-quality --root "$lab"
 env HOME="$lab/profile" CODEX_HOME="$lab/profile/.codex" python3 -I -B "$adapter/smoke.py" --wayland --online --read-limits --read-quality --ui-status --root "$lab"
 ```
 
-`--bind-quality` prüft den bisherigen Export und die eindeutige Zuordnung. Es legt einmalig einen privaten Prüfwert in `$lab/.quality-anchor` an und überschreibt keine bestehende Bindung. `--read-quality` berechnet die Bewertung beim Start neu. Sie benötigt für sich genommen keine Netzwerkfreigabe. Ohne diesen Schalter findet keine Startauswertung statt. Bei einer geänderten Exportdatei, einem weiteren Testthread oder unklarer Zuordnung entfällt sie. Die Datei enthält keine Berechtigung für weitere Sitzungen.
+`--bind-quality` prüft den bisherigen Export und die eindeutige Zuordnung. Es legt einmalig einen privaten Prüfwert in `$lab/.quality-anchor` an und überschreibt keine bestehende Bindung. `--read-quality` berechnet die Bewertung beim Start neu. Sie benötigt für sich genommen keine Netzwerkfreigabe. Ohne diesen Schalter findet keine Startauswertung statt. Falls der Stand zunächst fehlt, ist beim ohnehin angeforderten Kontingentabruf eine erneute lokale Prüfung möglich. Bei einer geänderten Exportdatei, einem weiteren Testthread oder unklarer Zuordnung entfällt sie. Die Datei enthält keine Berechtigung für weitere Sitzungen.
 
 Die Anzeige „≈“ kennzeichnet eine Schätzung. Abweichende Live-Zähler, eine Kompaktierung oder ein Kontowechsel verwerfen die Startbewertung. Sie ist kein fortlaufender Zugriff auf den Chat. Für eine laufende lokale Messung bleibt die manuelle Auswahl möglich.
+
+## Laufende Bewertung des gebundenen Testchats
+
+Nur nach zusätzlicher Freigabe zur laufenden Auswertung im Ein-Thread-Testprofil verwenden. Die Bindung vom Start bleibt erhalten. Während die Vorschau läuft, in einem zweiten Terminal aus dem Projektordner starten.
+
+```fish
+set adapter desktop/token-optimizer-chatgpt-desktop
+set lab /tmp/to-ui-verify/token-optimizer-lab
+env HOME="$lab/profile" CODEX_HOME="$lab/profile/.codex" python3 -I -B "$adapter/watch_quality.py" --root "$lab"
+```
+
+1. Im gebundenen Testchat **Details → Messdatei verbinden** öffnen. Unter `$lab/profile/token-optimizer-ui/` die einzige JSON-Datei auswählen. `Tokenstand.json` im übergeordneten Ordner ist der Anker der Startmessung und bleibt unverändert.
+2. „Lokale Messdatei“ zeigt die Verbindung an. Bei einmaligem Import ohne dauerhaften Dateizugriff läuft der Wert nach höchstens 30 Sekunden ab. Nach einem Threadwechsel die Verbindung bei Bedarf erneut herstellen.
+3. **Messdatei trennen** beendet das Lesen im Fenster. Den lokalen Messprozess im zweiten Terminal mit Strg+C beenden, auch vor einem Update. Er läuft unabhängig vom Fenster und entfernt beim normalen Beenden die eigene Messdatei. Ein zweiter Verlauf oder eine geänderte Bindung stoppt die Messung. Kein Autostart.
 
 ## Oberfläche und Messadapter aktualisieren
 
@@ -102,7 +116,9 @@ python3 -I -B "$adapter/install.py" update-adapter --root "$lab"
 
 In einem lokalen Codex-Thread öffnet **Dashboard → Dieser Chat** die laufende Auswertung direkt. Sie benötigt keine Datei. Nur die vom Host beobachteten Werte und gegebenenfalls die ausdrücklich verbundene Messdatei dieses Chats fließen ein. Der Quellhinweis unterscheidet den Live-Stand, gespeicherte Zähler und eine Messdatei.
 
-**Details → Kompakt** reduziert die Höhe und verbirgt die Cache-Anzeige. Die gemeldeten Kontingente samt Beschriftung bleiben sichtbar. Ein 5-Stunden-Fenster erscheint nur bei einem entsprechenden Messwert. Im lokalen Codex-Thread öffnet ein Klick auf das Qualitätssymbol „?“ direkt den Bereich **Qualitätsbewertung** im Chat-Dashboard.
+**Details → Kompakt** reduziert die Höhe. Cache und gemeldete Kontingente bleiben beschriftet und brechen bei Bedarf um. Ein 5-Stunden-Fenster erscheint nur bei einem entsprechenden Messwert. Ohne Kompaktmodus erscheint oberhalb der Messwerte eine zusätzliche Zeile mit der Tokensumme oder dem aktuellen Status. Warnungen und vorhandene Einsparungen erscheinen auch im Kompaktmodus.
+
+Ein Klick auf eine Kennzahl öffnet ihre Erklärung. Erneut klicken oder bei Fokus in der Leiste Escape drücken, um sie zu schließen. **Qualität → Zur Qualitätsbewertung** öffnet die Dateiverbindung im Chat-Dashboard. **Kontext → /compact kopieren** schreibt bei verfügbarem Zwischenablagezugriff nur den [offiziellen Befehl](https://learn.chatgpt.com/docs/reference/slash-commands) in die Zwischenablage. Die Eingabe bleibt unangetastet. Vor dem manuellen Ausführen wichtige Details sichern. Eine Kompaktierung kann Tokens verbrauchen.
 
 Für die **gesamte Profilauswertung** bei geschlossener Testkopie die folgenden Befehle ausführen. Der Bericht kann Sitzungsdaten und Projektnamen aus dem Testprofil enthalten. Ein bereits registriertes Dashboard braucht keine erneute Registrierung.
 
@@ -113,7 +129,7 @@ python3 -I -B "$adapter/install.py" dashboard-on --root "$lab"
 
 * **Leiste**. Unter **Dashboard → Profilbericht** die erzeugte Datei `$lab/profile/dashboard.json` auswählen. Ohne lokalen Thread öffnet sich die Profilauswahl direkt. Der Originalbericht unter `profile/.codex/_backups/token-optimizer/dashboard.html` dient als Datenquelle.
 * **Menü**. Die gebündelte CLI registriert den lokalen Marktplatz und das Plugin im separaten Profil. Falls im Konto unterstützt, kann **Token Optimizer** in der Seitenleiste oder im Gespräch geöffnet werden. Erst **Lokalen Bericht anzeigen** fordert den Inhalt an. Die App entscheidet über die regulären Berechtigungen.
-* **Aktualisierung**. Zum Aktualisieren der Profilauswertung erneut `report` ausführen und die Ansicht neu öffnen. Die Leiste empfängt die unterstützten Live-Ereignisse unabhängig davon. Die [Dashboard-Dokumentation](desktop/token-optimizer-chatgpt-desktop/DASHBOARD.md) erklärt die Unterschiede.
+* **Aktualisierung**. „Einmal öffnen“ liest einen Stand. Bei unterstütztem Dateizugriff beobachtet „Datei verbinden“ Änderungen der ausgewählten `dashboard.json` im geöffneten Bericht. Trennen, Schließen und Threadwechsel beenden den Zugriff. Der Bericht muss separat erzeugt werden. Der Installer-Befehl `report` benötigt eine geschlossene Vorschau und einen beendeten Messprozess. Die [Dashboard-Dokumentation](desktop/token-optimizer-chatgpt-desktop/DASHBOARD.md) erklärt die Unterschiede.
 
 ## Messdaten und Übergaben
 
