@@ -1,0 +1,11 @@
+// Bundle only pure upstream helpers. No node_modules, network or runtime transpilation.
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+
+function read(file) { return readFileSync(new URL(file, import.meta.url), 'utf8') }
+const common = ['clawd', 'format'].map(name =>
+  stripTypeScriptTypes(read('../token-optimizer-desktop/src/' + name + '.ts')))
+const source = [...common, read('events.mjs'), read('band.mjs')].join('\n')
+  .replace(/^export /gm, '')
+  .replace('/* BAND_CSS */ ""', () => JSON.stringify(read('band.css')))
+process.stdout.write("(() => {\n'use strict'\n" + source + "\n})()\n")

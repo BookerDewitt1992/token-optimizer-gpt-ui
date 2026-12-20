@@ -1,0 +1,35 @@
+# Lokales Codex-Dashboard in der Desktop-App
+
+Die beiden Zugänge verwenden dasselbe [Upstream-Template](../../skills/token-optimizer/assets/dashboard.html) mit seinen sechs eingebetteten JavaScript-Modulen. Der [Generator](../../skills/token-optimizer/scripts/_measure/dashboard.py) erstellt einen zeitgebundenen Bericht über die erfassten Codex-Sitzungen des jeweiligen Profils. Ein angezeigter Thread begrenzt diese Gesamtauswertung nicht. Sie enthält keine Messung des normalen ChatGPT-Chats.
+
+## Zugänge
+
+* In der separaten Testkopie öffnet **Dashboard** in der Leiste die mit `renderer_package.panel_code()` erzeugte Komponente. Die Auswahl von `dashboard.json` erfolgt ausdrücklich im eingebetteten Formular. Der Installer erzeugt die Datei mit `report` unter `profile/` im Testverzeichnis. Eine andere Laufzeit, ein falscher Dateiname oder eine Datei über 16 MiB wird abgewiesen.
+* Der lokale MCP-Server in [dashboard.py](dashboard.py) bietet den Eintrag **Token Optimizer** für die Sidebar und als Thread-Tab an. Das Testpaket enthält die zugehörigen Plugin- und MCP-Manifeste. Der Host muss das lokale Plugin laden und die [OpenAI-Einstiegspunkte](https://developers.openai.com/plugins/build/extensions) unterstützen. Ein automatisch aktivierter Menüpunkt im Nutzerprofil ist nicht Teil dieser Tests. **Lokalen Bericht anzeigen** liest den aktuellen Stand. Zum Aktualisieren den Bericht erneut erzeugen und die Ansicht neu öffnen.
+
+## Datenfluss und Grenzen
+
+1. Der Host startet den lokalen Prozess über `python3 -I -B` mit dem Skriptpfad. `initialize` unterstützt die MCP-Versionen von 2024-11-05 bis einschließlich 2025-11-25 mit [klassischem Handshake](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning). Der Transport ist JSON-RPC über Standardein- und -ausgabe. Es gibt keinen HTTP-Port. Clients, die ausschließlich die neuere Variante mit `server/discover` verwenden, sind nicht abgedeckt.
+2. `tools/list` markiert beide Tools mit `_meta.ui.visibility = ["app"]`. `optimizer_dashboard` akzeptiert ein leeres Objekt und deklariert `global` und `thread`. Das Laden von `ui://token-optimizer/dashboard-v1` per `resources/read` liefert eine statische UI ohne Profilinhalte. Das bloße Vorladen liest keinen Bericht.
+3. Die UI handelt mit dem übergeordneten Frame die [MCP-Apps-Verbindung](https://developers.openai.com/plugins/build/app-quickstart) aus. Erst ein Klick in der UI fordert über `optimizer_dashboard_data` den Bericht an. Das Tool akzeptiert keine Dateipfade oder Befehle. Es liest ausschließlich `$CODEX_HOME/_backups/token-optimizer/dashboard.html`, standardmäßig unter `~/.codex`. In der Testinstallation ist `CODEX_HOME` auf das Testprofil festgelegt. Es gibt keinen Rückgriff auf ein anderes Profil.
+4. Der Adapter übernimmt aus der HTML-Datei nur die JSON-Zuweisung des Generators. Er lehnt unter anderem Mehrdeutigkeiten, erkannte Zugangsdatenmuster, abweichende Laufzeiten, Links, gruppen- oder allgemein beschreibbare Dateien und Dateien über 16 MiB ab. Die eingebettete Ansicht führt ausschließlich Skripte der mitgelieferten Vorlage aus. Im MCP-Dokument sorgt eine CSP mit Skript-Prüfsummen und `connect-src 'none'` dafür, dass keine Ressourcen per Fetch nachgeladen werden. Der Adapter entfernt Google Fonts, externe Links, GitHub-Abfragen, Daemon-Aufrufe und die Beispieldaten.
+5. Die Toolantwort enthält den Bericht ausschließlich in `_meta.dashboard`. `content` bleibt leer und es gibt kein `structuredContent`. Nach der [OpenAI-Referenz](https://developers.openai.com/plugins/reference) sind diese Metadaten für die Komponente bestimmt. Der Host vermittelt die Antwort. Die app-spezifische Sichtbarkeit ist kein Zugriffsschutz gegen einen beliebigen lokalen Prozess, der den Server selbst startet. Den Server nur einem vertrauenswürdigen lokalen Host bereitstellen. Berichte können Projektnamen, Pfade, Statistiken und Freitext aus Audits enthalten. Der Musterfilter erkennt nicht jede mögliche vertrauliche Angabe. Keine Berichte ins Repository übernehmen.
+
+Alle elf Ansichten des Templates sind verfügbar, soweit der Bericht dafür Daten enthält. Der Standalone-Generator kann leere Optimierungsbereiche ausblenden. Die Darstellung, Gruppierungen, Schätzungen und Beschriftungen stammen aus dem Upstream. Interaktive Filter, Theme-Wechsel und Befehlsvorschau bleiben erhalten. Die vorgeladenen Turn-Details sind lesbar. Das Dashboard erweitert den Zeitraum nicht über die vorhandenen Daten hinaus. Es schreibt weder Konfigurationen noch Skill- oder MCP-Änderungen. Automatische Neugenerierung über den Daemon und nachträgliche Transkriptabfragen sind deaktiviert. Die Zwischenablage kann im isolierten Frame eingeschränkt sein. Die Theme-Auswahl kann bei gesperrtem Speicher mit dem Schließen des Frames verloren gehen.
+
+## Prüfung
+
+Im Verzeichnis `desktop/token-optimizer-chatgpt-desktop/` ausführen. Für die Browserprüfung müssen Playwright und dessen Firefox-Runtime vorhanden sein. Liegt Playwright außerhalb der normalen Node-Suchpfade, `NODE_PATH` auf sein `node_modules`-Verzeichnis setzen.
+
+```sh
+python3 -B test_dashboard.py -v
+node test_dashboard_ui.cjs
+```
+
+Der Python-Test prüft acht Fälle einschließlich des echten Upstream-Generators mit leerem Testprofil, der JSON-RPC-Kommunikation, ungültiger Berichte, der CSP und der Trennung zwischen Vorladen und Datenabruf. Der Firefox-Test lädt die Komponente im Shadow DOM und das MCP-Dokument mit `sandbox="allow-scripts"` in einem temporären Offline-Profil. Der Testhost reicht die UI-Aufrufe an den lokalen Testserver weiter. Bei 1.280 und 470 Pixeln Fensterbreite funktionierten jeweils die elf Ansichten und der Theme-Wechsel mit einem synthetischen Bericht. Firefox 153.0 meldete keine Seitenfehler oder Netzwerkanfragen aus dem Testkontext. Die Prüfung deckt weder die Plugin-Freischaltung im Konto noch den echten Desktop-Host ab.
+
+## Verhalten im echten Renderer
+
+Die anfängliche Variante mit einem zusätzlichen `app:`-Unterfenster konnte im Host nicht navigieren. Der Host beschränkt diese Navigation in `will-frame-navigate`. Die Regel bleibt unverändert. [panel.js](panel.js) bildet die Leistenansicht daher als Teil des bestehenden Dokuments ab. [renderer_package.py](renderer_package.py) übernimmt die feste Vorlage und die darin enthaltenen Skripte beim Build. Die App führt keine Skripte aus importierten Berichten aus. Dynamisches Markup läuft über eine Liste zulässiger Anzeigeelemente und Attribute. Bei Änderungen an den geprüften Ausgabestellen bricht der Build ab. Navigation und Einstellungen sind auf das Dashboard begrenzt. Shadow DOM trennt Layout und Stil und stellt keine eigene Sicherheitsgrenze dar.
+
+In einer separaten Offline-Kopie von Owl hat [test_native.js](test_native.js) die Komponente mit synthetischen Daten geladen und die elf Bereiche aufgerufen. Dieser Lauf belegt die Funktionsfähigkeit des Dashboards im Host. Die Erreichbarkeit aus einem echten angemeldeten Composer und das Öffnen des offiziellen MCP-Menüpunkts sind eigene Prüfschritte.
