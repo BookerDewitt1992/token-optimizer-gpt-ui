@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -67,7 +68,7 @@ def test_codex_pointer_retrieves_from_a_bare_codex_shell(archived):
     """Run the printed command the way the model's Codex shell runs it: no
     TOKEN_OPTIMIZER_RUNTIME, no CODEX_HOME, nothing but the pointer's argv."""
     home, pointer = archived
-    argv = pointer.split()
+    argv = shlex.split(pointer)
     assert Path(argv[1]).name == "measure.py"
     out = _run(Path(argv[1]), argv[2:], _env(home))
     assert out.returncode == 0, out.stderr
