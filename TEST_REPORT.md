@@ -1,4 +1,12 @@
 # Testbericht vom 20.12.2026
+## Phase 2 · Getrennte Freigaben und Sitzungszahlen
+
+* **41 Node-Tests** für Ereignisse, Verlauf und Anzeige. Neue Fälle prüfen Sitzungssummen ohne Doppelzählung, fremde ID, unplausible Zeitangaben und Ablauf der Bestätigung.
+* **96 Python-Tests außerhalb der Kompaktierungs-Hooks**. 34 Messung, 6 Einzelbindung, 8 Mehrfachauswahl, 6 automatische Verbindung, 8 Dashboard, 6 Übergabe, 8 Kontingent, 20 Installation einschließlich `GPT_UI_TEST_IMAGE=1`. Das Testabbild wurde mit `update-adapter` und `diagnose` gegen Paket 26.1215.40051-1 und Engine 5.13.88 geprüft.
+* Zwei echte Berechnungen auf **synthetischen Verläufen** liefen gleichzeitig. Eine doppelte Datei für die erste ID entzog deren Wert. Die zweite ID blieb verfügbar. Ein anderer Test tauschte zwei signierte Datensätze aus. Beide wurden abgelehnt.
+* Firefox 153.0 prüfte Darstellung, Chatwechsel, ablaufende Quellen, Live-Auswertung und alle elf Berichtsansichten. Der native Offline-Test `smoke.py --components` bestätigte im isolierten Owl-Test-DOM auch die neue Auswahl bei gleichen Tokenzählern. Nach dem Wechsel in einen dritten Chat ohne Freigabe und zurück stimmten Bewertung und Anzahl der Tools. Der leere Host selbst hatte keinen angemeldeten Composer. Kein Test mit mehreren echten Chats.
+
+Die folgenden älteren Prüfläufe dokumentieren frühere Entwicklungsstände.
 
 ## Phase 2 · Qualitätsanzeige bei Layoutwechsel und neuer Antwort
 
@@ -120,6 +128,7 @@ set active "$HOME/.local/npm/lib/node_modules/@openai/codex/node_modules/@openai
 python3 -I -B test_metrics.py
 python3 -I -B test_watch_quality.py
 python3 -I -B test_quality_feed.py
+python3 -I -B test_approved_threads.py
 python3 -I -B test_quota.py
 python3 -I -B test_handoff.py
 python3 -I -B test_dashboard.py

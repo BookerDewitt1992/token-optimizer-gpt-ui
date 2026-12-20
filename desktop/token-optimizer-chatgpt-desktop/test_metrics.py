@@ -429,14 +429,44 @@ class MetricsTests(unittest.TestCase):
         self.assertIsNone(snap["toolCalls"])
         self.assertIsNone(snap["compactions"])
 
+    def test_checkpoint_stats_only_inspect_bound_metadata(self):
+        path = self.rollout(A, event())
+        cps = self.data / "checkpoints"
+        unknown = {"checkpoints": None, "checkpointAtMs": None}
+        empty = {"checkpoints": 0, "checkpointAtMs": None}
+        self.assertEqual(metrics.checkpoint_stats(self.home, path, A), unknown)
+        other = cps / f"{B}-20260607-080000-stop.md"
+        save(other, text=PRIVATE)
+        save(cps / f"{A}-unrelated-20260607-080000.md", text=PRIVATE)
+        save(cps / f"{A}-20260607-080000.json", text=PRIVATE)
+        (cps / f"{A}-20260607-080000-empty.md").touch()
+        (cps / f"{A}-20260607-080000-link.md").symlink_to(other)
+        (cps / f"{A}-20260607-080000-hardlink.md").hardlink_to(other)
+        self.assertEqual(metrics.checkpoint_stats(self.home, path, A), empty)
+        first = cps / f"{A}-20260607-080000.md"
+        second = cps / f"{path.stem}-20260607-090000-u0123456789abcdef-progressive.md"
+        save(first, text=PRIVATE)
+        save(second, text=PRIVATE)
+        os.utime(first, (EPOCH - 2, EPOCH - 2))
+        os.utime(second, (EPOCH, EPOCH))
+        with patch("builtins.open", side_effect=AssertionError), patch("io.open", side_effect=AssertionError):
+            self.assertEqual(metrics.checkpoint_stats(self.home, path, A),
+                             {"checkpoints": 2, "checkpointAtMs": NOW})
+        save(cps / f"{B}-20260607-090000.md", text=PRIVATE)
+        self.assertEqual(metrics.checkpoint_stats(self.home, path.with_name(B + ".jsonl"), A),
+                         {"checkpoints": 1, "checkpointAtMs": NOW - 2000})
+        cps.rename(self.data / "other")
+        cps.symlink_to(self.data / "other", target_is_directory=True)
+        self.assertEqual(metrics.checkpoint_stats(self.home, path, A), unknown)
+
     def test_optimizer_sources_are_bound_to_thread(self):
         path = self.rollout(A, event())
         report = self.data / f"quality-cache-{path.stem}.json"
         save(report, resource_health=39, topic=PRIVATE, resource_health_grade="F", session_file=path.name)
         save(self.data / f"quality-cache-{B}.json", resource_health=88)
-        save(self.data / "checkpoints" / f"{B}-wrong.md", text=PRIVATE)
-        save(self.data / "checkpoints" / f"{A}-first.md", text=PRIVATE)
-        save(self.data / "checkpoints" / f"{path.stem}-second.md", text=PRIVATE)
+        save(self.data / "checkpoints" / f"{B}-20260607-080000.md", text=PRIVATE)
+        save(self.data / "checkpoints" / f"{A}-20260607-080000.md", text=PRIVATE)
+        save(self.data / "checkpoints" / f"{path.stem}-20260607-090000-stop.md", text=PRIVATE)
         status = self.home / "_backups/token-optimizer/status-bar"
         save(status / "global.json", session_tokens=500000)
         save(status / f"session-{B}.session", session_tokens=48888)
@@ -530,7 +560,10 @@ class MetricsTests(unittest.TestCase):
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         with patch.object(metrics, "optimizer_data", side_effect=AssertionError):
             update = metrics.startup_quality(self.home, expected_anchor=digest)
-        self.assertEqual(set(update), {"sessionId", "contextTokens", "contextWindow", "totalTokens", "quality"})
+        self.assertEqual(set(update), {"sessionId", "contextTokens", "contextWindow", "totalTokens", "quality",
+                                       "startedAtMs", "toolCalls", "compactions", "checkpoints", "checkpointAtMs"})
+        self.assertEqual((update["startedAtMs"], update["toolCalls"], update["compactions"],
+                          update["checkpoints"], update["checkpointAtMs"]), (NOW - 10000, 0, 0, None, None))
         self.assertEqual((update["sessionId"], update["contextTokens"], update["contextWindow"],
                           update["totalTokens"]), (A, 6000, 10000, 34000))
         self.assertEqual(update["quality"], {"score": 100, "grade": "S", "curve": "astra-proxy",

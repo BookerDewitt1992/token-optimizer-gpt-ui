@@ -87,6 +87,20 @@ Der Schalter `--watch-quality` ergänzt die Startmessung. Es ist keine Dateiausw
 
 Beenden der Testkopie beendet auch die laufende Auswertung. Für die reine Startmessung beim nächsten Start `--watch-quality` weglassen. Bei unklarer Bindung startet der kombinierte Modus nicht. Bei einer zweiten Sitzung während des Betriebs stoppt die Messung. Ohne frische Bestätigung verfällt die laufende Note nach 30 Sekunden.
 
+### Getrennte Freigabe für mehrere Testchats
+
+`--watch-selected` liest **nur für diesen Start** eine private JSON-Liste mit einer bis vier ausdrücklich freigegebenen lokalen Thread-UUIDs über die Standardeingabe. Beispiel für das Format mit zwei fiktiven IDs ist `["00000000-0000-7000-8000-000000000001","00000000-0000-7000-8000-000000000002"]`. Die Datei gehört außerhalb von Git in ein privates Verzeichnis. Sie enthält ausschließlich die ausgewählten IDs, keine Nachrichten. Die Auswertung selbst verarbeitet die zugehörigen lokalen Verläufe. Keine automatische Auswahl anderer Chats. Die bisherige Einzelbindung erteilt dafür keine Freigabe.
+
+```fish
+set adapter desktop/token-optimizer-chatgpt-desktop
+set lab /tmp/to-ui-verify/token-optimizer-lab
+env HOME="$lab/profile" CODEX_HOME="$lab/profile/.codex" python3 -I -B "$adapter/smoke.py" --wayland --watch-selected --ui-status --root "$lab" < "$lab/auswahl.json"
+```
+
+Der Befehl läuft offline. Für das angemeldete Testfenster sind `--online` und für dessen Kontingente zusätzlich `--read-limits` optional. `--read-quality` und `--watch-quality` bleiben der bisherigen Einzelbindung vorbehalten. Die Auswahl wird beim Schließen verworfen. Die selbst angelegte Eingabedatei bleibt erhalten. Bei einem neuen Start ohne `--watch-selected` findet keine Auswertung dieser Liste statt.
+
+Der Desktop öffnet zuerst seinen eigenen Zustandsindex. Danach beginnt die Prüfung. Bis zur ersten bestätigten Messung zeigt die Leiste „?“. Der jeweilige Verlauf muss vollständig, eindeutig im Testprofil indiziert und auswertbar sein. Bei einer widersprüchlichen Zuordnung endet die Messung dieses Chats. Eine neue Auswahl erfordert einen Neustart der Testkopie. Keine Hooks werden aktiviert.
+
 ### Alternative mit manueller Dateiauswahl
 
 Nur nach zusätzlicher Freigabe zur laufenden Auswertung im Ein-Thread-Testprofil verwenden. Die Bindung vom Start bleibt erhalten. Während die Vorschau läuft, in einem zweiten Terminal aus dem Projektordner starten.

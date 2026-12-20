@@ -10,6 +10,12 @@
 * Der öffentliche Fork ist mit Version 5.13.88 synchronisiert. Die aktualisierte Engine und das neue Dashboard sind in der getrennten Vorschau installiert. Der Kompaktmodus erhält die Wochenanzeige. Ein Klick auf das Qualitätssymbol öffnet den Bereich für die passende Messdatei. Die Tests decken auch die Kompaktierung in einem zweiten Fenster und erneutes Lesen mit einem Firefox-Datei-Handle ab. Der Nutzer hat „Woche“ in der aktualisierten Testkopie bestätigt. Für den ausdrücklich freigegebenen Einzelchat ist eine optionale Neubewertung beim Start eingerichtet. Der Renderer meldete nach dem Neustart den sichtbaren Qualitätswert im gebundenen Thread.
 * **Phase 2, erweiterte Leiste**. Die aktuelle Oberfläche zeigt Kontext, Qualität, gemeldete Kontingente und Cache in beiden Ansichten. Per Klick lassen sich die aktuellen Werte in der Leiste erklären. Warnungen haben Vorrang vor Einsparungen. Die eingebettete Profilauswertung kann eine ausgewählte Datei bei Änderungen erneut lesen. Die laufende Bewertung des gebundenen Testchats ist mit `--watch-quality` an die Vorschau gekoppelt. Die automatische Übernahme und anschließende Bestätigung im angemeldeten Fenster sind geprüft.
 
+## Abschluss Phase 2 · Testkopie
+
+Die Leiste und die Chatansicht übernehmen Sitzungsalter, Tool-Aufrufe, Kompaktierungen und Checkpoints aus der passenden laufenden Messung. [Explizite Mehrfachauswahl](INSTALL_CHATGPT_DESKTOP.md#getrennte-freigabe-für-mehrere-testchats) und Einzelbindung sind eigenständige Modi. Zwei unabhängige Auswertungen und der Wechsel zwischen zwei ausgewählten und einem nicht ausgewählten Thread sind mit synthetischen Daten geprüft. Für die angemeldete Vorschau gilt nur die ursprüngliche Einzelbindung.
+
+Cache-Ablauf und nachweislich vermiedene Modelltoken bleiben ohne verlässliche Quelle offen. Die [Funktionsmatrix](FEATURE_PARITY.md) und die [bekannten Grenzen](KNOWN_LIMITATIONS.md) trennen die erreichte Abdeckung von den verbleibenden Abnahmetests.
+
 ## Nächster Abnahmeschritt
 
 Weitere manuelle Tests erfolgen in der separaten Vorschau. Die erste Testanfrage hat der Nutzer selbst gesendet. Die Erweiterung startet keine Modellaufrufe.

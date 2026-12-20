@@ -83,3 +83,9 @@ Die Anzeige „? –“ trat mit ausgeschaltetem Kompaktmodus auf. Die drei Zäh
 Der Nutzer hat die Verbindung der laufenden Messung für den bereits freigegebenen Chat beauftragt. Die Vorschau läuft nun mit [--watch-quality](INSTALL_CHATGPT_DESKTOP.md#laufende-bewertung-des-gebundenen-testchats). Die vorherige manuelle Veröffentlichung wurde beendet. Die neue Verbindung gehört zur Testkopie und endet mit ihr. Kein separater Start von `watch_quality.py` und keine Dateiauswahl nötig. Die gebundene Sitzung bleibt die einzige Quelle. Die laufende Bewertung darf ohne neue Freigabe auf keine weiteren Chats ausgedehnt werden.
 
 Der [Testbericht](TEST_REPORT.md) dokumentiert den Offline-Wechsel, den angemeldeten Start und die erneute Bestätigung. Bei weiteren Starts auf die Meldungen `live quality visible` und `live quality refreshed` achten. Das Standalone-Verfahren bleibt eine Alternative.
+
+## Abschluss Phase 2 · Gebundene Messungen
+
+Die Testkopie kann mit `--watch-selected` eine ausdrückliche Auswahl von bis zu vier Testthreads getrennt bewerten. Der Modus prüft die lokale Zuordnung für jede ID. Der Verlust einer Quelle verwirft nur deren Messung. Die automatische Bewertung ergänzt Sitzungszeit, Tools, Kompaktierungen und Checkpoint-Metadaten. Die Einzelbindung mit `--watch-quality` bleibt auf genau einen Testchat beschränkt. Keine weiteren echten Verläufe ausgewertet.
+
+Der Desktop-Test mit leerem Profil hat die Anzeige und den Wechsel einschließlich eines nicht ausgewählten dritten Threads geprüft. Die [Grenzen](KNOWN_LIMITATIONS.md) bei Cache-Ablauf und Einsparungen bestehen nach Prüfung der Schemata und der Schätzfunktion im Fork fort. Der nächste Entwicklungsschritt ist die optionale Sicherung vor und zwischen Kompaktierungen.

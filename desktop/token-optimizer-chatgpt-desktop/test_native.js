@@ -55,6 +55,7 @@
     for (let i=0;i<100 && ui.querySelector('.quality b').textContent !== '≈ 89';i++)
       await new Promise(resolve => setTimeout(resolve, 100))
     assert(ui.querySelector('.quality b').textContent === '≈ 89')
+    assert(ui.querySelector('.sessionFacts').textContent.includes('17 Tool-Aufrufe'))
     assert(ui.querySelector('.note').textContent.includes('automatisch verbunden'))
     assert(ui.querySelector('.tip').textContent.includes('automatisch verbunden'))
     ui.querySelector('.toggle').click()
@@ -134,7 +135,24 @@
     assert(ui.querySelector('.live [data-value=quality]').textContent === '≈ 89 / 100')
     assert(ui.querySelector('.live .connect').textContent === 'Andere Messdatei wählen')
     assert(ui.querySelector('.live [data-gauge=context] b').textContent === '50 %')
+    assert(ui.querySelector('.live [data-value=checkpoints]').textContent === '3')
+    assert(ui.querySelector('.live [data-value=tools]').textContent === '17')
+    assert(ui.querySelector('.live [data-value=age]').textContent !== '–')
     ui.querySelector('.close').click()
+    // Both records have identical comparison counters. Only the matching
+    // thread may supply a score, even on a remount without host messages.
+    for (const [suffix, expected, tools] of [['2','≈ 78',2],['3','–',null],['1','≈ 89',17]]) {
+      band.remove()
+      parent.dataset.aboveComposerConversationId = id.slice(0,-1) + suffix
+      band = mount(find())
+      const current = band.host.shadowRoot
+      for (let i=0;i<30 && current.querySelector('.quality b').textContent !== expected;i++)
+        await new Promise(resolve => setTimeout(resolve, 50))
+      if (!tools) await new Promise(resolve => setTimeout(resolve, 150))
+      assert(current.querySelector('.quality b').textContent === expected)
+      const facts = current.querySelector('.sessionFacts')
+      assert(tools ? facts.textContent.includes(tools + ' Tool-Aufrufe') : facts.hidden)
+    }
     console.info('token-optimizer: component checks passed')
   } finally {
     band?.remove()

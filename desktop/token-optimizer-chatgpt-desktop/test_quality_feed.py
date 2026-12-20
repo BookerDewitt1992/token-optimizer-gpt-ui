@@ -1,4 +1,5 @@
 """Private, synthetic per-launch data. No app, profile or network."""
+import io
 import json
 from pathlib import Path
 import stat
@@ -90,6 +91,68 @@ class QualityFeedTests(unittest.TestCase):
                                  "--wayland","--watch-quality"],capture_output=True,timeout=5)
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"--read-quality", result.stderr)
+
+    def test_select_requires_separate_explicit_unique_list(self):
+        sid = self.sample["sessionId"]
+        self.assertEqual(feed.selected_ids(io.BytesIO(json.dumps([sid]).encode())), [sid])
+        for value in (None, sid, [], [sid, sid], [sid, "*"], [sid, None], [sid + " "],
+                      [sid[:-1] + str(i) for i in range(5)]):
+            with self.assertRaises(ValueError):
+                feed.selected_ids(io.BytesIO(json.dumps(value).encode()))
+        for opts in ([], ["--wayland","--read-quality"], ["--wayland","--probe"], ["--components"]):
+            result = subprocess.run([sys.executable,"-I","-B",str(HERE/"smoke.py"),"--root",str(self.home),
+                                     "--watch-selected",*opts],input=b"[]",capture_output=True,timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b"--watch-selected", result.stderr)
+
+    def test_selected_slots_are_independent_and_authenticated(self):
+        a = {**self.sample, "toolCalls":17,"checkpoints":3}
+        b = {**self.sample, "sessionId":a["sessionId"][:-1] + "2", "toolCalls":2,
+             "quality":{**a["quality"],"score":77}}
+        ids = [sample["sessionId"] for sample in (a,b)]
+        live = feed.QualityFeed.selected(io.BytesIO(json.dumps(ids).encode()))
+        self.assertEqual(live.size, 1024)
+        live.initialize(self.home/"selected.asar")
+        live.publish(a, 0)
+        both = live.publish(b, 1)
+        only_b = live.publish(None, 0)
+        self.assertEqual(only_b[512:], both[512:])
+        self.assertNotIn(b'private-placeholder',both)
+        for sid in ids:
+            self.assertNotIn(sid.encode(), both + live.meta(None))
+        with self.assertRaises(ValueError):
+            live.publish(a, 1)
+        with self.assertRaises(ValueError):
+            live.publish({**b,"toolCalls":True}, 1)
+        self.assertEqual(live.path.read_bytes(), only_b)
+        meta = live.meta(None).decode().split('content="')[1].split('"')[0]
+        script = """
+        import assert from 'node:assert/strict'
+        import {readFileSync} from 'node:fs'
+        import {parseFeedMeta,connectScore} from './quality-feed.mjs'
+        const [[a,b], meta, both, onlyB] = JSON.parse(readFileSync(0,'utf-8'))
+        const feed = parseFeedMeta(meta)
+        assert.equal(parseFeedMeta(feed.ids[0] + '.' + meta), null)
+        const readA = await connectScore(feed, a), readB = await connectScore(feed, b)
+        assert.equal(await connectScore(feed, b.slice(0,-1)+'3'),null)
+        let body = both
+        globalThis.fetch = async () => new Response(body)
+        const [left,right] = await Promise.all([readA(),readB()])
+        assert.equal(left.quality.score,83)
+        assert.equal(left.toolCalls,17)
+        assert.equal(left.checkpoints,3)
+        assert.equal(right.quality.score,77)
+        assert.equal(right.toolCalls,2)
+        body = onlyB
+        assert.equal(await readA(),null)
+        assert.deepEqual(await readB(),right)
+        body = both.slice(512) + both.slice(0,512)
+        await assert.rejects(readA())
+        await assert.rejects(readB())
+        """
+        subprocess.run(["node","--input-type=module","-e",script],timeout=5,check=True,
+                       cwd=HERE, input=json.dumps([ids,meta,both.decode(),only_b.decode()]),text=True,
+                       env={"PATH":"/usr/bin:/bin","HOME":str(self.home),"CODEX_HOME":str(self.home/".codex")})
 
 
 if __name__ == '__main__':

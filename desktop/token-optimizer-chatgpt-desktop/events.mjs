@@ -474,6 +474,19 @@ export class Sessions {
     values.usageAtMs = Math.max(contextAt, totalAt, rememberedAt ?? 0) || null
     if (watching) {
       values.quality = watchedQuality(imported, file.quality.checkedAtMs, values, record, now)
+      // These totals cover the complete matching rollout. Never add counts
+      // already seen in the window or carry them across a stale heartbeat.
+      if (values.quality) {
+        const checked = values.quality.checkedAtMs
+        if (imported.startedAtMs && imported.startedAtMs <= checked) values.startedAtMs ??= imported.startedAtMs
+        for (const key of ['toolCalls', 'compactions']) {
+          if (imported[key] != null) values[key] = Math.max(imported[key], live[key] ?? 0)
+        }
+        if (imported.checkpoints != null) values.checkpoints = imported.checkpoints
+        if (imported.checkpoints > 0 && imported.checkpointAtMs && imported.checkpointAtMs <= checked) {
+          values.checkpointAtMs = imported.checkpointAtMs
+        }
+      }
     } else if (!saved && this.#checkLaunch(id, live, values)) {
       values.quality = { ...this.#launch.quality }
     }

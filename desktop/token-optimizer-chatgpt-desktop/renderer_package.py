@@ -17,6 +17,7 @@ ASSETS = "webview/assets/token-optimizer/"
 BAND = ASSETS + "band.js"
 QUALITY_DATA = "webview/token-optimizer-quality.json"
 QUALITY_BYTES = 512
+QUALITY_SLOTS = 4
 
 TAG = b'<script defer src="/assets/token-optimizer/band.js"></script>'
 BLOCK = 4 * 1024 * 1024
@@ -70,10 +71,12 @@ def verify(path, expected=None, *, live_data=None):
             if name == QUALITY_DATA and live_data is not None:
                 # This is our private, non-executable runtime data, never a
                 # replacement for a file from the original application.
-                if info != {"size":QUALITY_BYTES, "unpacked":True}:
+                size = len(live_data)
+                if (size not in range(QUALITY_BYTES, QUALITY_BYTES * QUALITY_SLOTS + 1, QUALITY_BYTES)
+                        or info != {"size":size, "unpacked":True}):
                     raise ValueError("Unbekanntes Format der Live-Daten")
                 data = Path(str(path) + ".unpacked", QUALITY_DATA).read_bytes()
-                if data != live_data or len(data) != QUALITY_BYTES:
+                if data != live_data:
                     raise ValueError("Ungültige Startdaten der Live-Bewertung")
                 live_data = None
                 continue
@@ -176,7 +179,7 @@ def build(source, destination, extra, *, limits=None, quality=None, feed=None):
             raise ValueError("Unerwarteter Renderer-Einstieg")
         meta = quota_meta(limits) + quality_meta(quality)
         if feed:
-            if QUALITY_DATA in table or not quality:
+            if QUALITY_DATA in table:
                 raise ValueError("Unzulässige Live-Ressource")
             meta += feed.meta(quality)
         additions = {INDEX:index.replace(b"</head>", meta + TAG + b"</head>"), **extra}
@@ -199,7 +202,7 @@ def build(source, destination, extra, *, limits=None, quality=None, feed=None):
         # resources have been indexed. Every packed block remains verified.
         if feed:
             header["files"]["webview"]["files"][Path(QUALITY_DATA).name] = {
-                "size":QUALITY_BYTES, "unpacked":True}
+                "size":feed.size, "unpacked":True}
         raw = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode()
         padding = bytes(-len(raw) % 4)
         size = len(raw) + len(padding) + 8

@@ -31,20 +31,12 @@ def private_read(path, limit):
         return raw, info
 
 
-class QualityWatch:
-    def __init__(self, root):
+class BoundWatch:
+    """Maintain one verified binding. No rollover to a replacement chat or file."""
+    def __init__(self, root, sid):
         self.home = root / "profile/.codex"
         self.dirs = {p: p.lstat() for p in (root, self.home.parent, self.home)}
-        self.pin = root / ".quality-anchor"
-        self.anchor = self.home.parent / "Tokenstand.json"
-        pin, self.pin_info = private_read(self.pin, 128)
-        self.expected = json.loads(pin)
-        raw, self.anchor_info = private_read(self.anchor, 16384)
-        if hashlib.sha256(raw).hexdigest() != self.expected:
-            raise ValueError
-        # The ID only selects the output filename and the metadata to watch.
-        # startup_quality validates the full anchor and transcript before use.
-        self.sid = metrics.obj(json.loads(raw, object_pairs_hook=metrics._unique_keys)).get("sessionId")
+        self.sid = sid
         if not isinstance(self.sid, str) or not metrics.UUID.fullmatch(self.sid):
             raise ValueError
         self.path, self.version = self.check()
@@ -57,12 +49,7 @@ class QualityWatch:
             if not os.path.samestat(info, current) or current.st_uid != os.getuid() or path.resolve() != path:
                 raise ValueError
         publish.private(self.home.parent.parent.lstat(), 0o700)
-        if (not publish.unchanged(self.pin_info, self.pin.lstat())
-                or not publish.unchanged(self.anchor_info, self.anchor.lstat())):
-            raise ValueError
-        # Check names and every existing state index, including while idle.
-        # A second chat invalidates this watch before any new transcript read.
-        return metrics._startup_rollout(self.home, self.sid)
+        return self.rollout()
 
     def refresh(self, send):
         path, version = self.check()
@@ -77,7 +64,7 @@ class QualityWatch:
                 send(metrics.empty(self.sid, "partial"))
         now = time.monotonic()
         if not self.sample and now >= self.next_score:
-            score = metrics.startup_quality(self.home, expected_anchor=self.expected)
+            score = self.score()
             self.next_score = time.monotonic() + metrics.QUALITY_INTERVAL
             if self.check() != (path, version) or not score or score["sessionId"] != self.sid:
                 return
@@ -88,9 +75,37 @@ class QualityWatch:
             # in the renderer if the writer dies or its file handle goes stale.
             result = metrics.empty(self.sid, "ok")
             result.update(self.sample)
+            # Checkpoints can change independently of the transcript.
+            result.update(metrics.checkpoint_stats(self.home, path, self.sid))
             result["quality"] = dict(self.sample["quality"], checkedAtMs=time.time_ns() // 1_000_000)
             send(result)
             self.next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
+
+
+class QualityWatch(BoundWatch):
+    def __init__(self, root):
+        self.pin = root / ".quality-anchor"
+        self.anchor = root / "profile/Tokenstand.json"
+        pin, self.pin_info = private_read(self.pin, 128)
+        self.expected = json.loads(pin)
+        raw, self.anchor_info = private_read(self.anchor, 16384)
+        if hashlib.sha256(raw).hexdigest() != self.expected:
+            raise ValueError
+        # The ID only selects the output filename and the metadata to watch.
+        # startup_quality validates the full anchor and transcript before use.
+        sid = metrics.obj(json.loads(raw, object_pairs_hook=metrics._unique_keys)).get("sessionId")
+        super().__init__(root, sid)
+
+    def rollout(self):
+        if (not publish.unchanged(self.pin_info, self.pin.lstat())
+                or not publish.unchanged(self.anchor_info, self.anchor.lstat())):
+            raise ValueError
+        # Check names and every existing state index, including while idle.
+        # A second chat invalidates this watch before any new transcript read.
+        return metrics._startup_rollout(self.home, self.sid)
+
+    def score(self):
+        return metrics.startup_quality(self.home, expected_anchor=self.expected)
 
 
 def watch(root):

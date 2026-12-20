@@ -158,7 +158,7 @@ function mount({ parent, chat, home, id }) {
   $('.close').onclick = closeDashboard
   dialog.onclose = () => { if (!dialog.open) closeDashboard() }
   let previousPose, file, handle, watching, weeklyGauge, revision = 0, checking = false, reload = false
-  let automatic, feedTimer, feedAbort, feedStamp, feedReport = false, feedFailed = false
+  let automatic, feedTimer, feedAbort, feedStamp, feedReport = false, feedFailed = false, following = false
   const source = scoreFeed
   async function followScore() {
     if (!source || !id) return
@@ -166,6 +166,7 @@ function mount({ parent, chat, home, id }) {
     let read
     try { read = await connectScore(source, id) } catch { return }
     if (!read || !active()) return
+    following = true
     const poll = async () => {
       if (!active()) return
       if (!document.hidden && !file) {
@@ -344,7 +345,7 @@ function mount({ parent, chat, home, id }) {
     const reset = v => v ? pct(v.percentUsed) + ' · ' + time(v.resetsAtMs) : 'Noch kein Stand gemeldet'
     const age = s.startedAtMs > 0 && s.startedAtMs <= now ? duration((now - s.startedAtMs)/1000).replace('under ', '< ') : dash
     mark(0, pct(s.contextPercent), s.contextPercent, context + ' Token')
-    const liveQuality = automatic && !file
+    const liveQuality = following && !file
     const qualityHint = score == null ? (liveQuality ? 'Warte auf eine aktuelle Bewertung'
       : id ? 'Messdatei im Dashboard auswählen' : 'Kein lokaler Messwert')
       : gradeLabel + ' / 100' + (proxy ? ' · Unkalibrierte Schätzung mit GPT-5.5-Vergleichskurve' : '')
@@ -385,7 +386,8 @@ function mount({ parent, chat, home, id }) {
       branch !== dash && branch, age !== dash && age,
       count(s.toolCalls) != null && exactTokens(s.toolCalls) + (s.toolCalls === 1 ? ' Tool-Aufruf' : ' Tool-Aufrufe'),
       count(s.compactions) != null && exactTokens(s.compactions) + (s.compactions === 1 ? ' Kompaktierung' : ' Kompaktierungen'),
-      s.checkpointAtMs && 'Checkpoint ' + time(s.checkpointAtMs)
+      s.checkpoints != null && exactTokens(s.checkpoints) + (s.checkpoints === 1 ? ' Checkpoint' : ' Checkpoints') +
+        (s.checkpointAtMs ? ' · zuletzt ' + time(s.checkpointAtMs) : '')
     ].filter(Boolean)
     $('.sessionFacts').hidden = !summary.length
     $('.sessionFacts').textContent = summary.join('  ·  ')
@@ -403,7 +405,7 @@ function mount({ parent, chat, home, id }) {
     const status = liveQuality ? (feedFailed ? 'Verbindung zur Qualitätsmessung unterbrochen.'
       : s.quality ? 'Qualität automatisch verbunden · ' + time(s.quality.observedAtMs)
       : 'Warte auf eine aktuelle Bewertung für diesen Chat.') : ''
-    if (status) $('.tip').textContent = status
+    if (status && !(s.contextPercent >= 85 || score !== null && score < 70)) $('.tip').textContent = status
     const fileStatus = file?.quality?.checkedAtMs != null && !s.quality
       ? 'Keine aktuelle Bewertung. Prüfe die laufende Messung und die Verbindung zur Datei.'
       : note || status
@@ -422,7 +424,7 @@ function mount({ parent, chat, home, id }) {
       s.rememberedAtMs ? 'Gespeicherte Tokenwerte vom ' + time(s.rememberedAtMs) + '.' : '',
       fileStatus || (!id ? '' : 'Tool-Aufrufe und Kompaktierungen ab Beobachtungsbeginn. Optional eine passende Messdatei auswählen.')].filter(Boolean).join(' ')
     if (liveView && !liveView.node.hidden) liveView.update(s, {
-      parts, five, week, age, branch, score, fileStatus, fileLabel:$('.bind').textContent
+      parts, five, week, age, branch, score, fileStatus, fileLabel:$('.bind').textContent, liveQuality
     })
     const showingQuality = !!liveView && !liveView.node.hidden && score !== null
     if (showingQuality && !qualityVisible) console.info('token-optimizer: quality in dashboard')

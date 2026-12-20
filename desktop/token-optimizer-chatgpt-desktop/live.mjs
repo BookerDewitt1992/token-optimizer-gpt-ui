@@ -31,7 +31,7 @@ function createLiveView(dialog) {
       </div>
       <button type="button" class="connect"></button>
     </div>
-    <small>Kontextbelastung nach Fensterbelegung. Cache-Treffer zählen zur Eingabe, Reasoning zur Ausgabe. Live-Zähler für Tools und Kompaktierungen beginnen mit der Beobachtung. „–“ steht für einen unbekannten Wert.</small>
+    <small>Cache-Treffer zählen zur Eingabe, Reasoning zur Ausgabe. Ohne passende Sitzungsmessung zählen Tools und Kompaktierungen ab Beobachtungsbeginn. „–“ steht für einen unbekannten Wert.</small>
     </main>`
   dialog.append(node)
   const fields = Object.fromEntries([...node.querySelectorAll('[data-value]')].map(el => [el.dataset.value, el]))
@@ -47,9 +47,10 @@ function createLiveView(dialog) {
     bar.style.background = positive || value < 70 ? 'var(--accent)' : value < 90 ? 'var(--bad)' : 'var(--warn)'
   }
   const connect = node.querySelector('.connect')
-  function update(s, { parts, five, week, age, branch, score, fileStatus, fileLabel }) {
+  function update(s, { parts, five, week, age, branch, score, fileStatus, fileLabel, liveQuality }) {
     connect.textContent = fileLabel
-    const source = s.rememberedAtMs ? 'Gespeicherte Tokenwerte' : s.fromFile ? 'Mit Messdatei'
+    const source = s.rememberedAtMs ? 'Gespeicherte Tokenwerte' : liveQuality && s.quality?.checkedAtMs
+      ? 'Automatisch verbunden' : s.fromFile && !liveQuality ? 'Mit Messdatei'
       : s.working ? 'Codex arbeitet' : s.usageAtMs ? 'Live' : 'Warte auf Messdaten'
     const values = {
       source:source + (s.usageAtMs ? ' · ' + time(s.usageAtMs) : ''),
@@ -61,7 +62,9 @@ function createLiveView(dialog) {
       quality:score == null ? dash : (s.quality.curve ? '≈ ' : '') + score + ' / 100', saved:exact(s.measuredSavings),
       estimated:exact(s.estimatedSavings), checkpoints:exact(s.checkpoints),
       fileStatus:fileStatus || (s.quality?.startup ? 'Beim Start lokal für diesen Testchat ermittelt.' : ''),
-      qualityInfo:score == null ? s.fromFile
+      qualityInfo:score == null ? liveQuality
+        ? 'Die Bewertung erscheint, sobald die lokale Messung zum aktuellen Tokenstand passt.'
+        : s.fromFile
         ? 'Keine aktuelle Bewertung für diesen Kontext. Eine neue Auswertung ist erforderlich.'
         : 'Wähle Tokenstand.json oder die Messdatei dieses Chats. Die Datei bleibt lokal.'
         : (s.quality.curve ? 'Unkalibrierte Schätzung mit der GPT-5.5-Vergleichskurve. ' : '') +

@@ -36,6 +36,12 @@ Bei [Start mit --watch-quality](../../INSTALL_CHATGPT_DESKTOP.md#laufende-bewert
 
 Die manuelle Variante im privaten Ordner `profile/token-optimizer-ui` ist vom Startanker und der regulären Messdatei unter `.codex` getrennt. Der Prozess aktualisiert `checkedAtMs` bei gleichbleibendem Stand alle zehn Sekunden und erhält den Zeitpunkt der Bewertung. Der Renderer akzeptiert die Note für weniger als 30 Sekunden seit der letzten Bestätigung. Neue Live-Zähler müssen zu Kontext, Fenster und Tokensumme passen. Die Datei überschreibt keine Live-Zähler. Nach Übernahme einer Messdatei kann das Trennen die Startnote nicht reaktivieren. Der [Test](test_watch_quality.py) nutzt eine synthetische Sitzung und prüft die Übergabe der Berechnung an den Renderer.
 
+## Mehrere lokale Freigaben
+
+Der [Auswahlmodus](../../INSTALL_CHATGPT_DESKTOP.md#getrennte-freigabe-für-mehrere-testchats) verarbeitet je freigegebener UUID einen einzelnen, eindeutig indexierten Verlauf. Bei identischen Tokenständen in zwei Chats entscheidet zusätzlich der Abgleich der Thread-ID. Ein Fehler oder eine veraltete Bestätigung verwirft die betroffene Bewertung. Beim Wechsel in einen nicht ausgewählten Thread liest die Leiste keinen automatischen Messwert. Die vorher freigegebenen Auswertungen laufen im Hintergrund bis zum Schließen der Vorschau weiter.
+
+Beide laufenden Modi liefern zusätzlich `startedAtMs`, `toolCalls`, `compactions`, `checkpoints` und `checkpointAtMs`. Die Zeit und die beiden Zähler des Verlaufs stammen aus der geprüften Sitzung. Checkpoints werden anhand von Dateinamen und Metadaten ohne Inhaltszugriff gezählt und bei jeder Bestätigung erneut geprüft. Ein geprüftes leeres Verzeichnis ergibt 0. Bei fehlendem Verzeichnis bleibt die Zahl unbekannt. Die Leiste addiert keine überlappenden Zähler und verwirft die Zusatzwerte gemeinsam mit einer nicht mehr passenden Note.
+
 ## Optionale lokale Wiederaufnahme
 
 **Tokenstände merken** aktiviert [history.mjs](history.mjs). Ohne diese Einstellung verbleiben Live-Daten im jeweiligen Fenster. Mit ihr speichert der Adapter bis zu 32 Thread-UUIDs, die Beobachtungszeit und sieben numerische Zähler im lokalen Webspeicher des Testprofils. Branches, Kontingente, Dateiinhalte und Qualitätsbewertungen sind ausgenommen. Einträge ab 24 Stunden werden beim nächsten Lese- oder Schreibzugriff verworfen. Abschalten oder ein vom Host gemeldeter Kontowechsel löscht die gespeicherten Zähler. Die Kennzeichnung „Stand“ verweist auf wiederverwendete Werte. Zeitlich neuere Beobachtungen und Kompaktierungen haben Vorrang. Gleichzeitige Schreibzugriffe auf dieselbe UUID sind keine transaktionale Synchronisation.
@@ -80,7 +86,8 @@ Der Status lautet `ok`, `partial`, `missing`, `ambiguous`, `invalid` oder `unava
 python3 -I -B desktop/token-optimizer-chatgpt-desktop/test_metrics.py -v
 python3 -I -B desktop/token-optimizer-chatgpt-desktop/test_watch_quality.py -v
 python3 -I -B desktop/token-optimizer-chatgpt-desktop/test_quality_feed.py -v
+python3 -I -B desktop/token-optimizer-chatgpt-desktop/test_approved_threads.py -v
 node --test --test-isolation=none desktop/token-optimizer-chatgpt-desktop/test_{events,history,insights}.mjs
 ```
 
-Am 20.12.2026 bestanden 33 Python-Tests zur Messung, sechs zur laufenden Bewertung, vier zur automatischen Verbindung sowie 25 Ereignis-, zwölf Verlaufs- und drei Anzeigetests unter Python 3.14.10 und Node 26.15.0. Die Tests erzeugen temporäre Profile mit synthetischen Rollouts, einem SQLite-Index und Optimizer-Dateien. Sie prüfen unter anderem parallel geöffnete Threads, Kompaktierung, Verwechslungsschutz, Streaming, Ersetzung beim Schreiben, Dateirechte, Aufräumen, ungültige Daten und den Übergang von der echten Python-CLI zum JS-Adapter. Die Zustellung im laufenden ChatGPT-Fenster ist getrennt nachzuweisen.
+Die aktuellen Ergebnisse stehen im [Testbericht](../../TEST_REPORT.md). Die Tests erzeugen temporäre Profile mit synthetischen Rollouts, einem SQLite-Index und Optimizer-Dateien. Sie prüfen unter anderem parallel geöffnete Threads, Kompaktierung, Verwechslungsschutz, Streaming, Ersetzung beim Schreiben, Dateirechte, Aufräumen, ungültige Daten und den Übergang von der echten Python-CLI zum JS-Adapter. Die Zustellung im laufenden ChatGPT-Fenster ist getrennt nachzuweisen.

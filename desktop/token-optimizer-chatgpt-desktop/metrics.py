@@ -31,6 +31,9 @@ from credential_patterns import PATTERNS_ONLY
 
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 ROLLOUT = re.compile(rf"(?:rollout-\d{{4}}-\d\d-\d\dT[0-9:.-]+-)?({UUID.pattern})\.jsonl")
+# Keep measure._CHECKPOINT_NAME_RE's exact session boundary without importing
+# the engine (and its profile configuration) just to list local metadata.
+CHECKPOINT = re.compile(r"(.+)-[0-9]{8}-[0-9]{6}(?:-[^.]+)?\.md")
 ASTRA = re.compile(r"gpt-6(?:\.[0-9]+)?-astra(?:-[a-z0-9]+)*", re.IGNORECASE | re.ASCII)
 FIELDS = (
     "contextTokens contextWindow contextPercent totalTokens inputTokens outputTokens "
@@ -41,6 +44,22 @@ FIELDS = (
 MAX_LINE = 16 * 1024 * 1024
 MAX_SLOTS = 16
 QUALITY_INTERVAL = 10
+SELECTION_LIMIT = 4
+
+
+def selected_ids(stream):
+    # One explicit list per launch, never inferred from the state index,
+    # persisted in profile settings, or included in process arguments.
+    raw = stream.read(1025)
+    try:
+        ids = json.loads(raw) if len(raw) <= 1024 else None
+    except (ValueError, RecursionError):
+        ids = None
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= SELECTION_LIMIT
+            or not all(isinstance(s, str) and UUID.fullmatch(s) for s in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("Eine bis vier verschiedene lokale Thread-IDs als JSON-Liste erwartet")
+    return ids
 
 
 def empty(sid, status):
@@ -104,10 +123,10 @@ def open_readonly(path):
     return stream
 
 
-def indexed_path(home, sid, *, sole=None):
+def indexed_path(home, sid, *, expected=None, sole=False):
     # A reverted thread can have a new rollout UUID. Only the exact DB
     # mapping plus matching session_meta.id can establish that binding.
-    entries = home.iterdir() if sole is not None else home.glob("state_*.sqlite")
+    entries = home.iterdir() if expected is not None else home.glob("state_*.sqlite")
     versions = [(int(p.stem[6:]), p) for p in entries
                 if re.fullmatch(r"state_[0-9]+\.sqlite", p.name)]
     for _, db in sorted(versions, reverse=True):
@@ -123,14 +142,19 @@ def indexed_path(home, sid, *, sole=None):
         with codex_state._ro_connect(db) as conn:
             conn.execute("PRAGMA trusted_schema = OFF")
             if "rollout_path" not in codex_state._table_columns(conn, "threads"):
-                if sole is not None:
+                if expected is not None:
                     raise ValueError
                 continue
             rows = conn.execute("SELECT rollout_path FROM threads WHERE id=? LIMIT 2", (sid,)).fetchall()
-            if sole is not None:
-                # Check every state index, without fetching any other IDs or paths.
-                if (len(rows) != 1 or rows[0][0] != str(sole) or
-                        conn.execute("SELECT 1 FROM threads WHERE id IS NOT ? LIMIT 1", (sid,)).fetchone()):
+            if expected is not None:
+                # Check every index without fetching any other IDs or paths.
+                # The single-chat mode excludes *all* other threads. Explicit
+                # selection permits other threads, but never a shared rollout.
+                if len(rows) != 1 or rows[0][0] != str(expected):
+                    raise ValueError
+                conflict = ("SELECT 1 FROM threads WHERE id IS NOT ? LIMIT 1" if sole else
+                            "SELECT 1 FROM threads WHERE id IS NOT ? AND rollout_path=? LIMIT 1")
+                if conn.execute(conflict, (sid,) if sole else (sid, str(expected))).fetchone():
                     raise ValueError
                 continue
         if rows:
@@ -142,7 +166,7 @@ def indexed_path(home, sid, *, sole=None):
             ) or path.resolve() != path:
                 raise ValueError
             return path
-    return sole if versions else None
+    return expected if versions else None
 
 
 def locate(home, sid):
@@ -181,6 +205,34 @@ def proxy_label(curve):
         return "astra-proxy" if "for-astra" in curve else "proxy"
 
 
+def checkpoint_stats(home, path, sid):
+    """Count only this thread's retained checkpoints, never open their contents."""
+    unknown = {"checkpoints": None, "checkpointAtMs": None}
+    directory = home / "token-optimizer/checkpoints"
+    rollout = ROLLOUT.fullmatch(path.name)
+    if not isinstance(sid, str) or not UUID.fullmatch(sid) or not rollout:
+        return unknown
+    # A reverted rollout may have its own UUID. Never borrow that UUID's data.
+    stems = (sid, path.stem) if rollout[1] == sid else (sid,)
+    total, latest = 0, None
+    try:
+        if directory.resolve() != directory or directory.lstat().st_uid != os.getuid():
+            return unknown
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                match = CHECKPOINT.fullmatch(entry.name)
+                if not match or match[1] not in stems:
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                        and info.st_nlink == 1 and info.st_size):
+                    total += 1
+                    latest = max(latest or 0, info.st_mtime_ns // 1_000_000)
+    except (OSError, RuntimeError):
+        return unknown
+    return {"checkpoints": total, "checkpointAtMs": latest or None}
+
+
 def optimizer_data(home, path, result, now, *, use_saved_quality=True, model=None):
     sid = result["sessionId"]
     directory = home / "token-optimizer"
@@ -210,19 +262,11 @@ def optimizer_data(home, path, result, now, *, use_saved_quality=True, model=Non
             if label := proxy_label(curve):
                 result["quality"]["curve"] = label
             break
+    result.update(checkpoint_stats(home, path, sid))
     checkpoints = directory / "checkpoints"
     try:
-        if checkpoints.resolve() == checkpoints and checkpoints.is_dir():
-            times = [p.stat().st_mtime_ns // 1_000_000 for p in checkpoints.iterdir()
-                     if p.name.startswith((sid + "-", path.stem + "-"))
-                     and p.suffix == ".md" and regular(p) and p.stat().st_size]
-            result["checkpoints"] = len(times)
-            result["checkpointAtMs"] = max(times, default=None)
-            if not use_saved_quality:
-                # The opt-in score must only come from this rollout.
-                report, mtime = {}, None
-            else:
-                report, mtime = read_object(checkpoints / f"desktop-compact-{sid}.json")
+        if use_saved_quality and result["checkpoints"] is not None:
+            report, mtime = read_object(checkpoints / f"desktop-compact-{sid}.json")
             post = obj(report.get("after"))
             info = path.stat()
             score, grade = post.get("resource_health"), post.get("grade")
@@ -427,18 +471,19 @@ class Cursor:
                 self.gap()
         self.previous_compacted = family == "compacted"
 
-    def read(self, stream, info, *, expected_start=None):
+    def read(self, stream, info, *, expected_start=None, require_start=False):
         stream.seek(self.offset)
         if not self.offset:
             line = stream.readline(MAX_LINE + 1)
             if not line.endswith(b"\n") or len(line) > MAX_LINE:
                 raise ValueError
-            header = obj(json.loads(line))
+            header = obj(json.loads(line, object_pairs_hook=_unique_keys))
             if header.get("type") != "session_meta":
                 raise ValueError
             self.event(header)
-            if expected_start is not None and (self.values["startedAtMs"] != expected_start
-                                               or self.values["status"] != "ok"):
+            if (require_start or expected_start is not None) and (
+                    not self.values["startedAtMs"] or self.values["status"] != "ok" or
+                    (expected_start is not None and self.values["startedAtMs"] != expected_start)):
                 raise ValueError
             self.offset = stream.tell()
         if info.st_size - self.offset > codex.MAX_PARSE_FILE_BYTES:
@@ -556,7 +601,7 @@ def _file_version(info):
     return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
 
 
-def _startup_rollout(home, sid):
+def _startup_rollout(home, sid, *, selected=False):
     """Inspect names and state indexes first, never open a second transcript."""
     def files(directory):
         # Unlike rglob, inspection failures must not hide other rollouts.
@@ -580,13 +625,17 @@ def _startup_rollout(home, sid):
             raise ValueError
         for path, info in files(root):
             parsed = ROLLOUT.fullmatch(path.name)
+            if selected and (not parsed or parsed[1] != sid):
+                continue
             if (match or not parsed or parsed[1] != sid or not path.name.startswith("rollout-")
                     or not regular(path) or not 0 < info.st_size <= codex.MAX_PARSE_FILE_BYTES):
                 raise ValueError
             match = path, _file_version(info)
     if not match:
         raise ValueError
-    indexed_path(home, sid, sole=match[0])
+    indexed = indexed_path(home, sid, expected=match[0], sole=not selected)
+    if selected and indexed is None:
+        raise ValueError
     return match
 
 
@@ -595,6 +644,29 @@ def _unique_keys(pairs):
     if len(result) != len(pairs):
         raise ValueError
     return result
+
+
+def bound_quality(reader, sid, path, bound, *, expected_start=None, minimum_total=0, anchor=None):
+    """Only score the verified file. Callers must recheck the binding afterwards."""
+    with open_readonly(path) as stream:
+        info = os.fstat(stream.fileno())
+        if bound != _file_version(info) or (anchor and _file_version(anchor[0].lstat()) != anchor[1]):
+            return None
+        # Cursor checks the raw session_meta.id before processing messages.
+        # Do not call snapshot(), which would also read optimizer caches.
+        cursor = Cursor(path, sid, info)
+        cursor.read(stream, info, expected_start=expected_start, require_start=True)
+        values = cursor.values
+        counters = ("contextTokens", "contextWindow", "totalTokens")
+        if (not all(count(values[k]) for k in counters) or values["totalTokens"] < minimum_total
+                or not cursor.valid(path, stream, path.lstat())):
+            return None
+        quality = reader.sample(cursor, stream, info, time.time_ns() // 1_000_000)
+        if not quality or _file_version(path.lstat()) != bound:
+            return None
+        fields = (*counters, "startedAtMs", "toolCalls", "compactions")
+        return {"sessionId": sid, **{k: count(values[k]) for k in fields}, "quality": quality,
+                **checkpoint_stats(reader.home, path, sid)}
 
 
 def startup_quality(home, *, expected_anchor=None):
@@ -628,23 +700,11 @@ def startup_quality(home, *, expected_anchor=None):
                 or prior.get("curve") not in (None, "astra-proxy", "proxy")):
             return None
         path, bound = _startup_rollout(home, sid)
-        with open_readonly(path) as stream:
-            info = os.fstat(stream.fileno())
-            if bound != _file_version(info) or version != _file_version(anchor.lstat()):
-                return None
-            # Cursor checks the raw session_meta.id before processing messages.
-            # Do not call snapshot(), which would also read optimizer caches.
-            cursor = Cursor(path, sid, info)
-            cursor.read(stream, info, expected_start=data["startedAtMs"])
-            values = cursor.values
-            if (not all(count(values[k]) for k in counters) or values["totalTokens"] < data["totalTokens"]
-                    or not cursor.valid(path, stream, path.lstat())):
-                return None
-            quality = reader.sample(cursor, stream, info, time.time_ns() // 1_000_000)
-            if (not quality or version != _file_version(anchor.lstat())
-                    or _startup_rollout(home, sid) != (path, bound)):
-                return None
-            return {"sessionId": sid, **{k: values[k] for k in counters}, "quality": quality}
+        sample = bound_quality(reader, sid, path, bound, expected_start=data["startedAtMs"],
+                               minimum_total=data["totalTokens"], anchor=(anchor, version))
+        if (sample and version == _file_version(anchor.lstat())
+                and _startup_rollout(home, sid) == (path, bound)):
+            return sample
     except (OSError, ValueError, TypeError, RuntimeError, OverflowError, sqlite3.Error, subprocess.SubprocessError):
         return None
 

@@ -347,6 +347,28 @@ const launch = [createHash('sha256').update(A).digest('hex'),1250,5000,10000,now
 const watched = {sessionId:A,status:'ok',contextTokens:1250,contextWindow:5000,totalTokens:10000,
   quality:{score:78,grade:'B',observedAtMs:now,checkedAtMs:now+5}}
 
+test('Bound session facts follow only the current score and never add overlapping tool counts', () => {
+  const sessions = new Sessions()
+  const sample = {...watched, startedAtMs:now-60000, toolCalls:16, compactions:0, checkpoints:2,
+    checkpointAtMs:now-10, measuredSavings:8000, estimatedSavings:6000}
+  const read = (file=sample, time=now+5) => sessions.snapshot(A,file,null,time)
+  sessions.receive(tokens(A),owner,now)
+  sessions.receive(message('item/completed',{threadId:A,turnId:'turn-1',
+    item:{type:'commandExecution',id:'cmd-99'}}),owner,now+1)
+  const facts = read()
+  for (const k of ['startedAtMs','toolCalls','compactions','checkpoints','checkpointAtMs']) assert.equal(facts[k],sample[k])
+  assert.equal(facts.measuredSavings,undefined)
+  assert.equal(facts.estimatedSavings,undefined)
+  assert.equal(sessions.snapshot(B,sample,null,now+5).toolCalls,undefined)
+  assert.equal(read({...sample, checkpoints:0}).checkpointAtMs,undefined)
+  assert.equal(read({...sample, startedAtMs:now+6}).startedAtMs,undefined)
+  assert.equal(read({...sample, toolCalls:'99'}).toolCalls,1)
+  assert.equal(read(sample,now+30005).checkpoints,undefined)
+  sessions.receive(tokens(A,1251),owner,now+6)
+  assert.equal(read().toolCalls,1)
+  assert.equal(read().checkpointAtMs,undefined)
+})
+
 test('A watched score never replaces token data and requires a fresh check and matching sample', () => {
   const sessions = new Sessions()
   const read = (file=watched, time=now+5) => sessions.snapshot(A,file,null,time)
