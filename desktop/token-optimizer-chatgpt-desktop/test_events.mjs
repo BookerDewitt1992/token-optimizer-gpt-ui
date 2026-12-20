@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isId, Sessions, visibleLimit } from './events.mjs'
+import { breakdown, isId, Sessions, visibleLimit } from './events.mjs'
 
 const A = '12345678-1000-7000-8000-000000000001'
 const B = '12345678-1000-7000-8000-000000000002'
@@ -124,6 +124,107 @@ test('Only Codex quota windows, explicit lengths, overage, expiry and account re
   assert.equal(sessions.snapshot(A).totalTokens, undefined)
   assert.equal(sessions.snapshot(A).week, undefined)
   assert.equal(sessions.snapshot(B).fiveHour, undefined)
+})
+
+test('Launch quota requires a fresh read, never overrides host data and expires on reset', () => {
+  const sessions = new Sessions()
+  const weekOnly = [null,[25,now+60000,now]]
+  for (const bad of [null, [], [null, {}], [null, [25,now-1,now]], [null,['25',null,now]],
+      [null,[25,null,now+1]], [null,[25,null,now-120001]]]) {
+    assert.equal(sessions.initializeLimits(bad,now),false)
+  }
+  assert.ok(sessions.initializeLimits(weekOnly,now))
+  assert.equal(sessions.accountLimits().week.percentUsed,25)
+  assert.equal(sessions.snapshot(A).fiveHour,null)
+  assert.equal(visibleLimit(sessions.snapshot(A).week,now+60000,10080),null)
+  sessions.receive(limit(week),owner,now+1)
+  assert.equal(sessions.initializeLimits(weekOnly,now+2),false)
+  assert.equal(sessions.snapshot(B).week.percentUsed,week.usedPercent)
+  sessions.receive(message('account/updated',{}),owner,now+3)
+  assert.deepEqual(sessions.accountLimits(),{})
+})
+
+test('Read reply on startup, Codex bucket priority, same account on Home, clear on account change', () => {
+  const sessions = new Sessions()
+  const result = {rateLimits:{limitId:'codex',primary:five},
+    rateLimitsByLimitId:{codex:{primary:week},other:{limitId:'other',primary:five}}}
+  const data = {type:'mcp-response',hostId:'local',message:{id:4,result}}
+  const reply = patches => ({...message(),data:{...data,...patches}})
+  assert.ok(sessions.receive(reply(),owner,now))
+  assert.equal(sessions.accountLimits().week.percentUsed,week.usedPercent)
+  assert.equal(sessions.snapshot(A).week.percentUsed,week.usedPercent)
+  assert.equal(sessions.snapshot(B).fiveHour,null)
+  assert.deepEqual(sessions.snapshot(null),{})
+  for (const patches of [{requestMethod:'thread/read'},{hostId:'foreign'},
+      {message:{id:4,result,error:{}}},{message:{result}},{message:{id:1,result:{rateLimits:{primary:five}}}},
+      {message:{id:2,result:{rateLimits:{limitId:'other',primary:five}}}},
+      {message:{id:3,result:{...result,rateLimitsByLimitId:{codex:{limitId:'other',primary:five}}}}}]) {
+    assert.equal(sessions.receive(reply(patches),owner,now+1),false)
+    assert.equal(sessions.snapshot(A).week.percentUsed,week.usedPercent)
+  }
+  const old = reply({requestMethod:'account/rateLimits/read',message:{id:'q',result:{rateLimits:{primary:five}}}})
+  assert.ok(sessions.receive(old,owner,now+2))
+  assert.equal(sessions.snapshot(A).fiveHour.percentUsed,five.usedPercent)
+  sessions.receive(message('account/updated',{}),owner,now+3)
+  assert.deepEqual(sessions.accountLimits(),{})
+})
+
+test('Weekly-only usage suppresses a prior 5h window and ends even without a reset date', () => {
+  const sessions = new Sessions()
+  sessions.receive(limit(five,week), owner, now)
+  sessions.receive(limit({...week,resetsAt:null}), owner, now+1)
+  const state = sessions.snapshot(A)
+  assert.equal(state.fiveHour,null)
+  assert.equal(visibleLimit(state.week,now+2,10080).percentUsed,18.25)
+  assert.equal(visibleLimit(state.week,now+1+604800000,10080),null)
+  assert.equal(visibleLimit({percentUsed:2},now,300),null)
+})
+
+test('Cache and reasoning are subcounts. Pressure follows the unrounded engine thresholds', () => {
+  const sessions = new Sessions()
+  const message = tokens(A)
+  Object.assign(message.data.params.tokenUsage.last,{inputTokens:2100,outputTokens:399})
+  sessions.receive(message, owner, now)
+  const snap = sessions.snapshot(A)
+  assert.equal(snap.contextTokens,2499)
+  assert.equal(snap.reasoningOutputTokens,20)
+  assert.equal(snap.totalTokens,10000)
+  assert.deepEqual(breakdown(snap),{fresh:7800,hitRate:100*1200/9000,pressure:'Gering'})
+  for (const [fill, expected] of [[50,'Mittel'],[70,'Hoch'],[80,'Sehr hoch'],[null,null]]) {
+    assert.equal(breakdown({contextPercent:fill}).pressure,expected)
+  }
+  assert.equal(breakdown({inputTokens:0,cachedInputTokens:0}).hitRate,null)
+  assert.equal(breakdown({inputTokens:50,cachedInputTokens:51}).fresh,null)
+})
+
+test('Stored numbers never restore limits, tools or stale fill after a compaction', () => {
+  const sessions = new Sessions()
+  const saved = {contextTokens:3000,contextWindow:5000,totalTokens:12345,observedAtMs:now,week,toolCalls:11}
+  const snapshot = () => sessions.snapshot(A,null,saved)
+  assert.equal(snapshot().contextPercent,60)
+  assert.equal(snapshot().rememberedAtMs,now)
+  assert.equal(snapshot().week,undefined)
+  assert.equal(snapshot().toolCalls,undefined)
+  assert.equal(sessions.snapshot(A,null,{...saved,sessionId:B}).contextPercent,null)
+  sessions.receive(message('thread/compacted',{threadId:A,turnId:'one'}),owner,now+1)
+  assert.equal(snapshot().contextPercent,null)
+  assert.equal(snapshot().totalTokens,12345)
+  sessions.receive(tokens(A,500),owner,now+2)
+  assert.equal(snapshot().contextPercent,10)
+  assert.equal(snapshot().rememberedAtMs,undefined)
+})
+
+test('A proxy score is identified as such and expires on a later context', () => {
+  const sessions = new Sessions()
+  const file = {sessionId:A,status:'ok',quality:{score:88,observedAtMs:now,curve:'astra-proxy'}}
+  assert.equal(sessions.snapshot(A,file).quality.curve,'astra-proxy')
+  sessions.receive(tokens(A),owner,now+1)
+  assert.equal(sessions.snapshot(A,file).quality,null)
+  const resumed = {...file,contextTokens:1250,totalTokens:10000,contextWindow:5000}
+  assert.equal(sessions.snapshot(A,resumed).quality.curve,'astra-proxy')
+  assert.equal(sessions.snapshot(A,{...resumed,totalTokens:9950}).quality,null)
+  file.quality = {score:54,curve:'untrusted',observedAtMs:now+2}
+  assert.equal(sessions.snapshot(A,file).quality.curve,null)
 })
 
 test('An imported file cannot inject commands, malformed objects or private values', () => {

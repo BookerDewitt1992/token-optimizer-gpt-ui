@@ -52,3 +52,29 @@ dialog::backdrop { background:#15191770 }
 dialog header { padding:8px 14px }
 .panel { display:block; border:0; width:100%; flex:1; min-height:0 }
 dialog[open] { display:flex; flex-direction:column }
+
+:host([data-remembered]) .context::after { content:'Stand'; font-size:10px }
+dialog header { flex-wrap:wrap; border-bottom:1px solid var(--edge) }
+dialog nav { gap:5px }
+.live { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; container-type:inline-size }
+.live main { max-width:1100px; margin:auto; padding:clamp(14px,4cqw,42px); font-size:14px }
+.live h2 { font-size:clamp(19px,3cqw,26px); margin:0; letter-spacing:-.03em }
+.liveTitle { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:18px }
+.liveTitle span { font-size:12px; color:var(--accent) }
+.live .hero, .gauges > div { background:var(--paper); border:1px solid var(--edge); border-radius:14px; padding:18px }
+.live .hero { background:color-mix(in srgb,var(--accent) 6%,var(--paper)) }
+.live .hero strong { display:block; font-size:clamp(24px,5cqw,40px); letter-spacing:-.03em; overflow-wrap:anywhere }
+.live .hero p { margin:10px 0 0; font-size:13px }
+.live .split, .live .track { display:flex; height:8px; border-radius:6px; background:var(--track); overflow:hidden; margin:10px 0 }
+.live .split { height:13px }
+.live .split[hidden] + .legend { display:none }
+.live .legend { display:flex; flex-wrap:wrap; gap:15px; font-size:12px }
+.live .legend span::before { content:''; display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:6px }
+.live .legend span:first-child::before, .split > :first-child { background:var(--accent) }
+.live .legend span:nth-child(2)::before, .split > :nth-child(2) { background:#7397d9 }
+.live .legend span:last-child::before, .split > :last-child { background:#c98446 }
+.gauges, .live dl { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr)); margin:14px 0 }
+.gauges > div > :first-child { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap }
+.gauges b, .live dd { font-size:15px }
+.live dl > div { padding:9px 0; border-top:1px solid var(--edge) }
+.live dt, .live small, .live p { color:var(--muted); font-size:13px }

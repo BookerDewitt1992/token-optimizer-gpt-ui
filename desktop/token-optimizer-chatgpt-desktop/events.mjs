@@ -6,7 +6,7 @@ const text = s => typeof s === 'string' && /^[\p{L}\p{N}_.\/-]{1,96}$/u.test(s) 
 const epoch = s => count(s) && s < 253402300800 ? s * 1000 : null
 const epochMs = ms => count(ms) && ms < 253402300800000 ? ms : null
 const percentUsed = n => Number.isFinite(n) && n >= 0 ? n : null
-const usageFields = ['totalTokens', 'inputTokens', 'outputTokens', 'cachedInputTokens']
+const usageFields = ['totalTokens', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']
 const tools = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall',
   'collabAgentToolCall', 'webSearch', 'imageView', 'imageGeneration'])
 const methods = new Set(['thread/started', 'thread/tokenUsage/updated', 'turn/started',
@@ -18,9 +18,44 @@ function limit(bucket, minutes, now) {
   return part ? { percentUsed: part.usedPercent, resetsAtMs: epoch(part.resetsAt), observedAtMs: now } : null
 }
 
-export function visibleLimit(v, now) {
-  return percentUsed(v?.percentUsed) !== null &&
-    (v.resetsAtMs == null || epochMs(v.resetsAtMs) > now) ? v : null
+// On resume the app can deliver a read result before the first usage
+// notification. Inspect only the two documented quota fields. Do not retain
+// the response, its id, account metadata, credits, or any unrelated payload.
+function quotaReply(m) {
+  const method = 'account/rateLimits/read'
+  if (m.requestMethod != null && m.requestMethod !== method) return null
+  const reply = m.message
+  if (!reply || reply.error != null || reply.id == null) return null
+  const data = reply.result
+  if (!data || !Object.hasOwn(data, 'rateLimits')) return null
+  const buckets = data.rateLimitsByLimitId
+  if (buckets != null && (Array.isArray(buckets) || typeof buckets !== 'object')) return null
+  const selected = buckets && Object.hasOwn(buckets, 'codex') ? buckets.codex : data.rateLimits
+  if (!selected || (selected.limitId != null && selected.limitId !== 'codex')) return null
+  if (m.requestMethod == null && selected.limitId !== 'codex' && !buckets?.codex) return null
+  return selected
+}
+
+export function visibleLimit(v, now, minutes) {
+  if (percentUsed(v?.percentUsed) === null) return null
+  if (v.resetsAtMs != null) return epochMs(v.resetsAtMs) > now ? v : null
+  // An absent reset must not keep an old observation alive indefinitely.
+  return epochMs(v.observedAtMs) && v.observedAtMs <= now &&
+    now < v.observedAtMs + minutes * 60_000 ? v : null
+}
+
+export function breakdown(s) {
+  const input = count(s.inputTokens), cached = count(s.cachedInputTokens)
+  const reuse = input != null && cached != null && input >= cached
+  const fill = s.contextPercent
+  // Same thresholds as _measure/audit.py::_degradation_band. This is
+  // context pressure, not the resource health score of the full engine.
+  return {
+    fresh: reuse ? input - cached : null,
+    hitRate: reuse && input > 0 ? 100 * cached / input : null,
+    pressure: !Number.isFinite(fill) ? null : fill < 50 ? 'Gering' : fill < 70 ? 'Mittel'
+      : fill < 80 ? 'Hoch' : 'Sehr hoch'
+  }
 }
 
 // JSON files are untrusted even after the user picks a matching filename.
@@ -38,6 +73,7 @@ function fromMeasurement(file, id) {
   const q = file.quality
   saved.quality = Number.isFinite(q?.score) && q.score >= 0 && q.score <= 100
     ? { score:q.score, grade:['S','A','B','C','D','F'].includes(q.grade) ? q.grade : null,
+        curve:['astra-proxy','proxy'].includes(q.curve) ? q.curve : null,
         observedAtMs:epochMs(q.observedAtMs) } : null
   for (const k of ['fiveHour', 'week']) {
     const v = file[k]
@@ -50,6 +86,23 @@ function fromMeasurement(file, id) {
 export class Sessions {
   #threads = new Map()
   #limits = null
+  initializeLimits(values, now = Date.now()) {
+    if (this.#limits || !Array.isArray(values) || values.length !== 2) return false
+    const [fiveHour, week] = values.map((entry,i) => {
+      if (!Array.isArray(entry) || entry.length !== 3) return null
+      const [percentUsed, resetsAtMs, observedAtMs] = entry
+      if (!epochMs(observedAtMs) || observedAtMs > now || now - observedAtMs > 120000) return null
+      return visibleLimit({percentUsed,resetsAtMs,observedAtMs},now,i ? 10080 : 300)
+    })
+    if (!fiveHour && !week) return false
+    this.#limits = { at:Math.max(fiveHour?.observedAtMs ?? 0, week?.observedAtMs ?? 0), fiveHour, week }
+    return true
+  }
+  accountLimits() {
+    const active = this.#limits
+    if (!active) return {}
+    return {fiveHour:active.fiveHour && {...active.fiveHour},week:active.week && {...active.week}}
+  }
   #record(id) {
     const record = this.#threads.get(id) ?? { live: {}, seen: new Set() }
     this.#threads.delete(id)
@@ -62,7 +115,16 @@ export class Sessions {
   receive(event, owner, now = Date.now()) {
     if (event.source !== owner || event.origin !== owner.location.origin || event.ports?.length !== 0) return false
     const m = event.data
-    if (m?.hostId !== 'local' || m.type !== 'mcp-notification') return false
+    if (m?.hostId !== 'local') return false
+    if (m.type === 'mcp-response') {
+      const bucket = quotaReply(m)
+      if (!bucket) return false
+      const fiveHour = limit(bucket,300,now), week = limit(bucket,10080,now)
+      if (!fiveHour && !week) return false
+      this.#limits = { at:now, fiveHour, week }
+      return true
+    }
+    if (m.type !== 'mcp-notification') return false
     const { method, params: p } = m
     if (method === 'account/updated' || method === 'account/login/completed') {
       this.#threads.clear()
@@ -98,7 +160,9 @@ export class Sessions {
         break
       case 'thread/tokenUsage/updated': {
         const u = p.tokenUsage
-        live.contextTokens = count(u.last.totalTokens)
+        const input = count(u.last.inputTokens), output = count(u.last.outputTokens)
+        live.contextTokens = input != null && output != null
+          ? count(input + output) : count(u.last.totalTokens)
         live.contextWindow = count(u.modelContextWindow) || null
         for (const k of usageFields) live[k] = count(u.total[k])
         record.contextAt = record.totalAt = now
@@ -126,7 +190,7 @@ export class Sessions {
     return true
   }
 
-  snapshot(id, file = null) {
+  snapshot(id, file = null, remembered = null) {
     if (!isId(id)) return {}
     const record = this.#threads.get(id)
     const live = record?.live || {}
@@ -156,6 +220,31 @@ export class Sessions {
       values.branch ??= saved.branch
       values.startedAtMs ??= saved.startedAtMs
     }
+    // A snapshot from a previous window is only ever a fallback for
+    // usage. A later compaction invalidates the fill independently.
+    const fileAt = saved?.lastEventAtMs ?? 0
+    const rememberedAt = remembered?.sessionId != null && remembered.sessionId !== id
+      ? null : epochMs(remembered?.observedAtMs)
+    const contextAt = Math.max(record?.contextAt ?? 0, fileAt)
+    const totalAt = Math.max(record?.totalAt ?? 0, fileAt)
+    if (rememberedAt && rememberedAt > contextAt) {
+      values.contextTokens = count(remembered.contextTokens)
+      values.contextWindow = count(remembered.contextWindow) || null
+    }
+    if (rememberedAt && rememberedAt > totalAt) {
+      for (const k of usageFields) values[k] = count(remembered[k])
+    }
+    if (rememberedAt && (rememberedAt > contextAt || rememberedAt > totalAt)) {
+      values.rememberedAtMs = rememberedAt
+    }
+    values.usageAtMs = Math.max(contextAt, totalAt, rememberedAt ?? 0) || null
+    // Never present a score from a previous context as current after another
+    // request or compaction. Ignore unrelated file timestamps for this check.
+    const sameSample = saved?.contextTokens != null && saved.totalTokens != null &&
+      saved.contextTokens === values.contextTokens && saved.contextWindow === values.contextWindow &&
+      saved.totalTokens === values.totalTokens
+    if (values.quality && values.quality.observedAtMs && !sameSample &&
+        values.quality.observedAtMs < Math.max(record?.contextAt ?? 0, rememberedAt ?? 0)) values.quality = null
     values.contextPercent = values.contextTokens != null && values.contextWindow
       ? values.contextTokens / values.contextWindow * 100 : null
     return { ...values, sessionId: id, fromFile: !!saved }

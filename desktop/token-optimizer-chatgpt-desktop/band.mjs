@@ -3,6 +3,12 @@ const css = /* BAND_CSS */ ""
 const settingsKey = 'token-optimizer.gpt-ui.v1'
 const dash = '–'
 const sessions = new Sessions()
+const usageHistory = new UsageHistory((() => { try { return window.localStorage } catch { return null } })())
+function rememberLive(id) {
+  if (!id || !usageHistory.enabled()) return
+  const live = sessions.snapshot(id)
+  if (live.usageAtMs) usageHistory.save(id, { ...live, observedAtMs:live.usageAtMs })
+}
 const dark = matchMedia('(prefers-color-scheme: dark)')
 const still = matchMedia('(prefers-reduced-motion: reduce)')
 const pct = n => Number.isFinite(n) && n >= 0 ? Math.round(n) + ' %' : dash
@@ -50,10 +56,11 @@ function mount({ parent, chat, home, id }) {
   const root = host.attachShadow({ mode:'open' })
   const $ = sel => root.querySelector(sel)
   const opts = prefs()
-  const labels = { context:'Kontext', quality:'Qualität', five:'5 Std.', week:'Woche', cache:'Cache' }
+  const labels = { context:'Kontext', quality:'Qualität', five:'5 Std.', week:'Woche', cache:'Cache-Treffer' }
   const fields = ['Kontextfenster','Qualität','5 Std. · Reset','Woche · Reset','Token gesamt','Eingabe',
     'Ausgabe','Cache-Treffer¹','Branch beim Start','Sitzungsalter','Tool-Aufrufe','Kompaktierungen',
-    'Checkpoints','Letzter Checkpoint','Gespart · gemessen','Gespart · geschätzt','Cache-Ablauf','Letztes Ereignis']
+    'Checkpoints','Letzter Checkpoint','Gespart · gemessen','Gespart · geschätzt','Cache-Ablauf','Letztes Ereignis',
+    'Neue Eingabetoken','Ausgabe · Reasoning²','Kontextbelastung']
   // Static template only. All data from events and files is assigned as text.
   root.innerHTML = `<style>${css}</style><section aria-label="Token Optimizer">
     <header><span class="pet"></span>
@@ -65,6 +72,7 @@ function mount({ parent, chat, home, id }) {
       <div class="controls"><button type="button" class="slim">Kompakt</button>
       <button type="button" class="motion">Animation</button>
       <button type="button" class="bind">Messdatei verbinden</button>
+      <button type="button" class="remember">Tokenstände merken</button>
       <button type="button" class="fresh">Übergabe prüfen</button>
       <input type="file" accept=".json" class="metrics" hidden>
       <input type="file" accept=".json" class="handoff" hidden></div>
@@ -79,32 +87,52 @@ function mount({ parent, chat, home, id }) {
       <small class="handoffNote" role="status"></small>
       <dl>${fields.map(f => `<div><dt>${f}</dt><dd></dd></div>`).join('')}</dl>
       <small class="note"></small>
-      <small>¹ Wiederverwendete Eingabetoken. Die Cache-Laufzeit ist in Codex unbekannt. „–“ bedeutet, dass kein belastbarer Wert vorliegt.</small>
+      <small class="privacy">„Tokenstände merken“ speichert Thread-ID und Live-Zähler bis zu 24 Stunden im Testprofil. Ausschalten löscht alle gespeicherten Stände.</small>
+      <small>¹ Teil der Eingabe. ² Teil der Ausgabe. „–“ steht für einen unbekannten Wert. Die Qualitätsnote erfordert eine passende Auswertung.</small>
     </div></section>
     <dialog aria-label="Token Optimizer Dashboard"><header><strong>Token Optimizer</strong>
-    <nav><button type="button" class="close">Schließen ×</button></nav></header></dialog>`
+    <nav><button type="button" class="sessionTab">Dieser Chat</button>
+      <button type="button" class="reportTab">Profilbericht</button>
+      <button type="button" class="close">Schließen ×</button></nav></header></dialog>`
   const dialog = $('dialog')
-  let closeReport
-  $('.dashboard').onclick = () => {
-    closeReport?.()
+  let closeReport, liveView
+  function showTab(session) {
+    $('.sessionTab').hidden = $('.reportTab').hidden = !id
+    $('.sessionTab').setAttribute('aria-pressed', session)
+    $('.reportTab').setAttribute('aria-pressed', !session)
+    if (liveView) liveView.node.hidden = !session
+    if ($('.panel')) $('.panel').hidden = session
+    if (session) {
+      liveView ??= createLiveView(dialog)
+      draw()
+      return
+    }
+    if (closeReport) return
     const container = document.createElement('div')
     container.className = 'panel'
     dialog.append(container)
-    dialog.showModal()
     try { closeReport = openReport(container) }
     catch {
       container.remove()
-      dialog.close()
+      closeDashboard()
       opts.open = true
       note = 'Der lokale Bericht konnte nicht geöffnet werden. Installation prüfen.'
       draw()
     }
   }
-  $('.close').onclick = () => dialog.close()
-  dialog.onclose = () => {
-    if (!dialog.open) { closeReport?.(); closeReport = null }
+  $('.dashboard').onclick = () => { dialog.showModal(); showTab(!!id) }
+  $('.sessionTab').onclick = () => showTab(true)
+  $('.reportTab').onclick = () => showTab(false)
+  function closeDashboard() {
+    if (dialog.open) dialog.close()
+    closeReport?.()
+    closeReport = null
+    liveView?.node.remove()
+    liveView = null
   }
-  let previousPose, file, handle, watching, revision = 0, checking = false
+  $('.close').onclick = closeDashboard
+  dialog.onclose = () => { if (!dialog.open) closeDashboard() }
+  let previousPose, file, handle, watching, weeklyGauge, revision = 0, checking = false
   let expires = 0
   function clearHandoff(message = '') {
     expires = 0
@@ -147,12 +175,12 @@ function mount({ parent, chat, home, id }) {
     }
   }
   let note = ''
-  const rows = [...root.querySelectorAll('dd')]
+  const rows = [...root.querySelectorAll('.details dd')]
   const marks = [...root.querySelectorAll('.mark')]
-  function mark(index, value, fill, info, grade) {
+  function mark(index, value, fill, info, grade, positive = false) {
     const el = marks[index]
     const known = Number.isFinite(fill) && fill >= 0
-    const tone = !known ? 'muted' : fill >= 90 ? 'bad' : fill >= 70 ? 'warn' : 'accent'
+    const tone = !known ? 'muted' : positive ? 'accent' : fill >= 90 ? 'bad' : fill >= 70 ? 'warn' : 'accent'
     el.classList.toggle('unknown', !known)
     el.style.setProperty('--tone', 'var(--' + tone + ')')
     el.style.setProperty('--fill', Math.max(0, Math.min(100, known ? fill : 0)) + '%')
@@ -162,23 +190,36 @@ function mount({ parent, chat, home, id }) {
     el.setAttribute('aria-label', el.title)
   }
   function draw() {
-    const s = sessions.snapshot(id, file)
     const now = Date.now()
+    const s = home ? sessions.accountLimits() : sessions.snapshot(id, file, usageHistory.read(id, now))
+    const parts = breakdown(s)
     if (expires && now >= expires) clearHandoff('Übergabe abgelaufen.')
-    const week = visibleLimit(s.week, now)
-    const five = visibleLimit(s.fiveHour, now)
+    const week = visibleLimit(s.week, now, 10080)
+    const five = visibleLimit(s.fiveHour, now, 300)
+    // A weekly-only account has no 300-minute gauge to render.
+    $('.five').hidden = rows[2].parentElement.hidden = !five
     const raw = s.quality?.score
     const score = Number.isFinite(raw) && raw >= 0 && raw <= 100 ? Math.round(raw) : null
+    const proxy = s.quality?.curve
+    const gradeLabel = score == null ? dash : (proxy ? '≈ ' : '') + score
     const cache = s.cacheExpiresAtMs > now ? clock((s.cacheExpiresAtMs - now) / 1000) : dash
     const context = amount(s.contextTokens) + ' / ' + amount(s.contextWindow)
     const branch = text(s.branch) || dash
-    const reset = v => pct(v?.percentUsed) + ' · ' + time(v?.resetsAtMs)
+    const reset = v => v ? pct(v.percentUsed) + ' · ' + time(v.resetsAtMs) : 'Noch kein Stand gemeldet'
     const age = s.startedAtMs > 0 && s.startedAtMs <= now ? duration((now - s.startedAtMs)/1000).replace('under ', '< ') : dash
     mark(0, pct(s.contextPercent), s.contextPercent, context + ' Token')
-    mark(1, score ?? dash, score == null ? null : 100 - score, (score ?? dash) + ' / 100', score === null ? '?' : (['S','A','B','C','D','F'].includes(s.quality.grade) ? s.quality.grade : gradeOf(score)))
+    mark(1, gradeLabel, score == null ? null : 100 - score, gradeLabel + ' / 100' +
+      (proxy ? ' · Unkalibrierte Schätzung mit GPT-5.5-Vergleichskurve' : ''), score === null ? '?' : (['S','A','B','C','D','F'].includes(s.quality.grade) ? s.quality.grade : gradeOf(score)))
     mark(2, pct(five?.percentUsed), five?.percentUsed, reset(five))
     mark(3, pct(week?.percentUsed), week?.percentUsed, reset(week))
-    mark(4, cache, cache === dash ? null : 0, cache === dash ? 'Ablauf unbekannt' : cache)
+    if (!chat && weeklyGauge !== !!week) {
+      weeklyGauge = !!week
+      console.info(week ? 'token-optimizer: weekly gauge ready' : 'token-optimizer: weekly gauge empty')
+    }
+    mark(4, pct(parts.hitRate), parts.hitRate, amount(s.cachedInputTokens) + ' von ' +
+      amount(s.inputTokens) + ' Eingabetoken wiederverwendet', null, true)
+    if (s.rememberedAtMs) $('.context').title += ' · Gespeichert am ' + time(s.rememberedAtMs)
+    host.toggleAttribute('data-remembered', !!s.rememberedAtMs)
     const html = document.documentElement
     const isDark = html.classList.contains('dark') || html.dataset.theme === 'dark' ||
       (!html.classList.contains('light') && html.dataset.theme !== 'light' && dark.matches)
@@ -192,19 +233,26 @@ function mount({ parent, chat, home, id }) {
       previousPose = key
       $('.pet').innerHTML = clawdSvg(pose, mood, { animate, palette:isDark ? DARK : LIGHT })
     }
-    const values = [context,score,reset(five),reset(week),amount(s.totalTokens),amount(s.inputTokens),
+    const values = [context,gradeLabel,reset(five),reset(week),amount(s.totalTokens),amount(s.inputTokens),
       amount(s.outputTokens),amount(s.cachedInputTokens),branch,age,count(s.toolCalls),count(s.compactions),
-      count(s.checkpoints),time(s.checkpointAtMs),amount(s.measuredSavings),amount(s.estimatedSavings),cache,time(s.lastEventAtMs)]
+      count(s.checkpoints),time(s.checkpointAtMs),amount(s.measuredSavings),amount(s.estimatedSavings),cache,time(s.lastEventAtMs),
+      amount(parts.fresh),amount(s.reasoningOutputTokens),parts.pressure]
     rows.forEach((row,i) => { row.textContent = values[i] ?? dash })
     $('.tip').textContent = chat ? 'ChatGPT-Chat · Keine lokalen Codex-Messdaten für diesen Chat.'
       : home ? 'Neuer Codex-Chat · Messwerte erscheinen, sobald für diesen Chat Daten vorliegen.'
       : !id ? 'Keine eindeutige lokale Thread-ID.'
       : s.contextPercent >= 85 ? 'Kontext fast voll. Vor /compact einen Checkpoint prüfen. Kompaktierung kann Tokens verbrauchen.'
       : score !== null && score < 55 ? 'Niedrige Kontextqualität. Ursachen im Dashboard prüfen.'
-      : s.working ? 'Codex arbeitet.' : s.lastEventAtMs ? 'Lokale Codex-Sitzung' : 'Warte auf Messdaten für diesen Thread.'
+      : s.working ? 'Codex arbeitet.' : s.rememberedAtMs ? 'Gespeicherter Tokenstand'
+      : s.lastEventAtMs ? 'Lokale Codex-Sitzung' : 'Warte auf Messdaten für diesen Thread.'
     $('.bind').hidden = !id
     $('.bind').textContent = file ? 'Messdatei trennen' : 'Messdatei verbinden'
-    $('.note').textContent = note || (!id ? '' : 'Tool-Aufrufe und Kompaktierungen ab Beobachtungsbeginn. Optional eine passende Messdatei von publish.py auswählen.')
+    $('.remember').hidden = $('.privacy').hidden = !id
+    $('.remember').setAttribute('aria-pressed', usageHistory.enabled())
+    $('.note').textContent = [proxy ? '≈ Kontextqualität mit unkalibrierter GPT-5.5-Vergleichskurve geschätzt.' : '',
+      s.rememberedAtMs ? 'Gespeicherte Tokenwerte vom ' + time(s.rememberedAtMs) + '.' : '',
+      note || (!id ? '' : 'Tool-Aufrufe und Kompaktierungen ab Beobachtungsbeginn. Optional eine passende Messdatei auswählen.')].filter(Boolean).join(' ')
+    if (liveView && !liveView.node.hidden) liveView.update(s, { parts, five, week, age, branch, score })
     $('.slim').setAttribute('aria-pressed', !!opts.slim)
     $('.motion').hidden = still.matches
     $('.motion').setAttribute('aria-pressed', !opts.still)
@@ -221,6 +269,12 @@ function mount({ parent, chat, home, id }) {
   $('.slim').onclick = () => option('slim')
   $('.motion').onclick = () => option('still')
   $('.toggle').onclick = () => option('open')
+  $('.remember').onclick = () => {
+    if (!id) return
+    if (!usageHistory.enable(!usageHistory.enabled())) note = 'Der lokale Speicher ist nicht verfügbar.'
+    else { rememberLive(id); note = '' }
+    draw()
+  }
   function forget() {
     revision++
     watching?.disconnect()
@@ -232,7 +286,7 @@ function mount({ parent, chat, home, id }) {
     checking = true
     try {
       const current = picked || await handle.getFile()
-      if (current.size > 16384 || current.name !== id + '.json') throw Error()
+      if (!id || current.size > 16384 || ![id + '.json','Tokenstand.json'].includes(current.name)) throw Error()
       const data = JSON.parse(await current.text())
       if (revision !== version) return
       if (data?.sessionId !== id || !['ok','partial'].includes(data.status)) throw Error()
@@ -275,12 +329,13 @@ function mount({ parent, chat, home, id }) {
   }, 5000)
   if (chat) parent.prepend(host)
   else parent.append(host)
+  rememberLive(id)
   draw()
   return { parent, chat, home, id, host, draw, remove() {
     clearInterval(timer)
     clearHandoff()
     forget()
-    if (dialog.open) dialog.close()
+    closeDashboard()
     host.remove()
   } }
 }
@@ -328,6 +383,11 @@ function schedule() {
 }
 function start() {
   console.info('token-optimizer: renderer ready')
+  const initial = document.head.querySelector('meta[name="token-optimizer-limits"]')
+  if (initial) {
+    initial.remove()
+    try { sessions.initializeLimits(JSON.parse(initial.content)) } catch {}
+  }
   const observer = new MutationObserver(changes => {
     if (changes.some(c => c.attributeName === 'data-above-composer-conversation-id' ||
         c.attributeName === 'data-composer-placement')) reconcile()
@@ -341,13 +401,25 @@ function start() {
     {attributes:true,attributeFilter:['class','data-theme']})
   for (const q of [dark, still]) q.addEventListener('change', () => current?.draw())
   window.addEventListener('resize', schedule)
+  window.addEventListener('storage', e => {
+    if (e.key === null || usageHistory.ownsKey(e.key)) current?.draw()
+  })
   window.addEventListener('message', e => {
     if (!sessions.receive(e, window)) return
+    if (e.data.type === 'mcp-response') {
+      console.info('token-optimizer: quota reply received')
+      current?.draw()
+      return
+    }
     if (['account/updated','account/login/completed'].includes(e.data.method)) {
+      usageHistory.clear()
       current?.remove()
       current = null
     }
     reconcile()
+    const { method, params } = e.data
+    if (method === 'thread/tokenUsage/updated' || method === 'thread/compacted' ||
+        (method === 'item/completed' && params.item?.type === 'contextCompaction')) rememberLive(params.threadId)
     current?.draw()
   })
   reconcile()

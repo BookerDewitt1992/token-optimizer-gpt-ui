@@ -29,11 +29,12 @@ async function check() {
     const guard = "location.protocol === 'app:' && location.host === '-'"
     assert.ok(script.includes(guard))
     browser = await firefox.launch({headless:true,env})
-    const page = await browser.newPage({ viewport:{width:910,height:680}, serviceWorkers:'block' })
+    const context = await browser.newContext({ viewport:{width:910,height:680}, serviceWorkers:'block' })
+    const page = await context.newPage()
     const errors = []
     const requests = []
     page.on('pageerror', e => errors.push(e.message))
-    await page.route('**/*', route => {
+    await context.route('**/*', route => {
       const url = new URL(route.request().url())
       if (url.origin !== 'https://optimizer.test') {
         requests.push(url.href)
@@ -51,7 +52,7 @@ async function check() {
         data:{type:'mcp-notification',hostId:'local',method,params} }))
     }, [method,params])
     const usage = (threadId,n) => send('thread/tokenUsage/updated',{threadId,tokenUsage:{
-      modelContextWindow:200000,last:{totalTokens:n},total:{totalTokens:810250,inputTokens:770000,cachedInputTokens:612000,outputTokens:40250}
+      modelContextWindow:200000,last:{totalTokens:n},total:{totalTokens:810250,inputTokens:770000,cachedInputTokens:612000,outputTokens:40250,reasoningOutputTokens:520}
     }})
     const locator = s => page.locator(root + ' ' + s)
     const field = s => locator(s).textContent()
@@ -60,6 +61,13 @@ async function check() {
     assert.equal(await page.locator(root).count(),0)
     await composer.evaluate(n => n.classList.remove('loading'))
     await locator('.context b').waitFor()
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
+      source:window, origin:location.origin, data:{hostId:'local',type:'mcp-response',message:{id:5,result:{
+        rateLimits:{limitId:'codex',secondary:{windowDurationMins:10080,usedPercent:21}}
+      }}}
+    })))
+    assert.equal(await field('.week b'),'21 %')
+    assert.equal(await field('.context b'),'–')
     const band = await page.locator(root).boundingBox()
     const utility = await page.locator('[data-utility]').boundingBox()
     assert.ok(band.height > 0 && band.y + band.height <= utility.y)
@@ -73,6 +81,7 @@ async function check() {
     assert.equal(await field('.context b'),'–')
     await composer.evaluate(n => n.dataset.composerPlacement='thread')
     assert.equal(await field('.context b'),'50 %')
+    assert.equal(await field('.week b'),'21 %')
     await composer.evaluate(n => n.dataset.composerPlacement='home')
     assert.equal(await field('.context b'),'–')
     await composer.evaluate(n => n.dataset.composerPlacement='panel')
@@ -101,14 +110,112 @@ async function check() {
     assert.equal(await field('.context b'),'62 %')
     assert.equal(await field('.five b'),'36 %')
     assert.equal(await field('.week b'),'17 %')
-    assert.equal(await field('.cache b'),'–')
+    assert.equal(await field('.cache b'),'79 %')
     assert.equal(await page.evaluate(() => document.activeElement.tagName), 'TEXTAREA')
     await locator('.toggle').click()
+    await send('account/rateLimits/updated',{rateLimits:{limitId:'codex',
+      primary:{windowDurationMins:10080,usedPercent:25,resetsAt:Math.round(Date.now()/1000)+98000}}})
+    assert.ok(await locator('.five').isHidden())
+    assert.equal(await field('.week b'),'25 %')
+    assert.equal(await locator('.remember').getAttribute('aria-pressed'),'false')
+    await locator('.remember').click()
+    await locator('.dashboard').click()
+    assert.equal(await field('.live [data-value="fresh"]'),'158.000')
+    assert.equal(await field('.live [data-value="reasoning"]'),'520')
+    assert.equal(await field('.live [data-value="total"]'),'810.250')
+    assert.equal(await field('.live [data-gauge=context] b'),'62 %')
+    assert.ok(await locator('.live [data-gauge=five]').isHidden())
+    assert.ok(await locator('.live .split').isVisible())
+    await usage(B,30000)
+    assert.equal(await field('.live [data-gauge=context] b'),'62 %')
+    await usage(A,62000)
+    assert.equal(await field('.live [data-gauge=context] b'),'31 %')
+    if (process.env.GPT_UI_SHOTS) {
+      await page.screenshot({path:path.join(temp,'live.png')})
+      console.log('Live-Testbild', temp)
+    }
+    await locator('.reportTab').click()
+    await locator('#to-start').waitFor()
+    await locator('.sessionTab').click()
+    await locator('.live').waitFor()
+    await locator('.close').click()
+    await locator('.live').waitFor({state:'detached'})
+    const other = await context.newPage()
+    other.setDefaultTimeout(4500)
+    other.on('pageerror', e => errors.push(e.message))
+    const enter = async id => {
+      await other.goto('https://optimizer.test/')
+      await other.locator('[data-codex-composer-root]').evaluate((n,id) => {
+        n.classList.remove('loading')
+        n.dataset.composerPlacement='thread'
+        n.firstElementChild.dataset.aboveComposerConversationId=id
+      },id)
+    }
+    const otherFill = other.locator(root+' .context b')
+    await enter(B)
+    await otherFill.getByText('15 %').waitFor()
+    assert.ok(await other.locator(root+'[data-remembered]').count())
+    await usage(A,124000)
+    assert.equal(await otherFill.textContent(),'15 %')
+    await usage(B,20000)
+    await otherFill.getByText('10 %').waitFor()
+    assert.equal(await field('.context b'),'62 %')
+    await enter(A)
+    await otherFill.getByText('62 %').waitFor()
+    assert.equal(await other.locator(root+' .week b').textContent(),'–')
+    await other.locator(root+' .remember').click()
+    await otherFill.getByText('–').waitFor()
+    assert.equal(await field('.context b'),'62 %')
+    await other.close()
+    await locator('.remember').click()
+    const single = sid => locator('.metrics').setInputFiles({ name:'Tokenstand.json',mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify({sessionId:sid,status:'ok',quality:{score:76,curve:'astra-proxy'}}))})
+    await single(B)
+    await locator('.note').getByText(/anderen Thread/).waitFor()
+    assert.equal(await field('.quality b'),'–')
+    await single(A)
+    await locator('.quality b').getByText('≈ 76').waitFor()
+    assert.match(await field('.note'),/unkalibriert/)
+    await locator('.bind').click()
+    assert.equal(await field('.quality b'),'–')
+    // Controlled file handles exercise re-read after replacement, loss of
+    // access and an in-flight result after the composer changes threads.
+    await page.evaluate(id => {
+      window.sample = {sessionId:id,status:'ok',quality:{score:68}}
+      window.showOpenFilePicker = async () => [{ getFile: async () => {
+        if (!window.sample) throw new DOMException('revoked','NotAllowedError')
+        return new File([JSON.stringify(window.sample)],'Tokenstand.json')
+      } }]
+      window.FileSystemObserver = class {
+        constructor(fn) { this.fn = fn }
+        observe() { window.changed = this.fn }
+        disconnect() { window.changed = null }
+      }
+    },A)
+    await locator('.bind').click()
+    await locator('.quality b').getByText('68').waitFor()
+    await page.evaluate(() => { window.sample.quality.score=91; window.changed() })
+    await locator('.quality b').getByText('91').waitFor()
+    await page.evaluate(() => { window.sample=null; window.changed() })
+    await locator('.quality b').getByText('–').waitFor()
+    assert.equal(await page.evaluate(() => window.changed),null)
+    assert.equal(await field('.context b'),'62 %')
+    await page.evaluate(() => {
+      window.showOpenFilePicker = async () => [{ getFile:() => new Promise(resolve => { window.finishRead=resolve }) }]
+    })
+    await locator('.bind').click()
+    await page.waitForFunction(() => window.finishRead)
+    await page.locator(portal).evaluate((n,b) => n.dataset.aboveComposerConversationId=b,B)
+    await page.evaluate(id => window.finishRead(new File(
+      [JSON.stringify({sessionId:id,status:'ok',quality:{score:22}})],'Tokenstand.json')),A)
+    assert.equal(await field('.quality b'),'–')
+    assert.equal(await field('.context b'),'10 %')
+    await page.locator(portal).evaluate((n,a) => n.dataset.aboveComposerConversationId=a,A)
     await locator('.metrics').setInputFiles({ name:A+'.json', mimeType:'application/json',
       buffer:Buffer.from(JSON.stringify({sessionId:A,status:'ok',quality:{score:82.5},toolCalls:14,
         compactions:1,checkpoints:2,estimatedSavings:4200,cacheExpiresAtMs:Date.now()+10000}))})
     await locator('.quality b').getByText('83').waitFor()
-    assert.equal(await field('.cache b'),'–')
+    assert.equal(await field('.cache b'),'79 %')
     assert.match(await field('dl'), /feature\/test/)
     assert.equal(await page.locator('body > div > textarea').inputValue(), 'Eingabe bleibt unverändert')
     for (const width of [910,525,395,320]) {
@@ -150,6 +257,8 @@ async function check() {
     assert.equal(await field('.context b'),'–')
     await send('account/updated',{})
     assert.equal(await field('.week b'),'–')
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k =>
+      k.startsWith('token-optimizer.gpt-ui.history.v1.'))),[])
     await page.locator(portal).evaluate(n => n.replaceWith(n.cloneNode(false)))
     await locator('.toggle').waitFor()
     await page.evaluate(() => {
