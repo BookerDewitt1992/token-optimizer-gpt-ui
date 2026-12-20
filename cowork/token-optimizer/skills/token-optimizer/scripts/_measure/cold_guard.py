@@ -16,6 +16,8 @@ from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import dated_cards
+
 
 LABEL = "Cold-session guard"
 ESTIMATE_KEY = "cold_guard_estimated"
@@ -29,6 +31,7 @@ _RETENTION = 14 * 86400
 _CHECKPOINT_BUDGET = 5.0
 _WARNING_BUDGET = 0.25
 _OUTPUT_BUDGET = 0.10
+_KILL_GRACE = 0.10
 _TAIL_BYTES = 1024 * 1024
 _MARKER_NAME = re.compile(r"[0-9a-f]{64}\.json\Z")
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+\Z")
@@ -68,8 +71,12 @@ def deadline(seconds):
     old_handler = signal.getsignal(signal.SIGALRM)
     started = time.monotonic()
 
+    live = [True]
+
     def expired(_signum, _frame):
-        raise BudgetExceeded(seconds)
+        # A signal already on its way when the timer is cleared lands here late.
+        if live[0]:
+            raise BudgetExceeded(seconds)
 
     signal.signal(signal.SIGALRM, expired)
     try:
@@ -78,8 +85,15 @@ def deadline(seconds):
         if time.monotonic() - started >= seconds:
             raise BudgetExceeded(seconds)
     finally:
+        try:
+            live[0] = False
+        except BudgetExceeded:
+            live[0] = False
         signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old_handler)
+        # Never back to the default: clearing a timer does not recall a signal
+        # already sent, and the default ends the process. A spent handler ignores it.
+        if old_handler not in (signal.SIG_DFL, None):
+            signal.signal(signal.SIGALRM, old_handler)
         if old_wait:
             signal.setitimer(
                 signal.ITIMER_REAL, max(1e-6, old_wait - (time.monotonic() - started)), old_interval,
@@ -88,25 +102,117 @@ def deadline(seconds):
 
 def bounded_evaluate(facade, hook_input, now, seconds):
     expires = time.monotonic() + seconds
-    with deadline(seconds):
-        return evaluate(facade, hook_input, now, expires)
+    pending = {}
+    try:
+        with deadline(seconds):
+            return evaluate(facade, hook_input, now, expires, pending)
+    except BudgetExceeded:
+        result = _late_decision(facade, pending)
+        if result is None:
+            raise
+        return result
+
+
+def _late_decision(facade, pending):
+    """What the host still hears after the budget, or None for nothing.
+
+    A decision already in the marker stands: this gap is never told again. A
+    checkpoint attempt that used up the budget leaves the plain warning, never
+    a hold. The runner's own deadline still bounds the marker write.
+    """
+    if not pending:
+        return None
+    state, path = pending["state"], pending["path"]
+    current = _maybe_marker(path)
+    if all(current.get(key) == state[key] for key in ("gap_key", "told_at")):
+        kind = current.get("kind")
+        text = pending["text"].get(kind)
+        return {"kind": kind, "text": text} if text else None
+    if not pending["tried"]:
+        return None
+    state["kind"] = "warn"
+    state.pop("prompt_fingerprint", None)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not _publish(facade, path, state):
+            return dict(_PASS)
+    except OSError:
+        return dict(_PASS)
+    return {"kind": "warn", "text": pending["text"]["warn"]}
+
+
+class _Worker:
+    """One checkpoint process that cannot outlive its deadline."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.cancelled = False
+        self.child = None
+        self.saved = False
+
+    def adopt(self, child):
+        """False when the hook gave up before this process existed."""
+        with self.lock:
+            self.child = child
+            return not self.cancelled
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled = True
+            if self.child is not None and self.child.poll() is None:
+                self.child.kill()
+
+    def run(self, facade, path, session_id, seconds):
+        import subprocess
+        import sys
+
+        try:
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-X", "utf8", "-c", _WIN_WORKER, str(Path(__file__).resolve().parents[1]), str(seconds)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8",
+            )
+        except (OSError, ValueError):
+            return
+        try:
+            # The process reads what to save from stdin, so one that starts late
+            # is killed before it has anything to write.
+            if self.adopt(child):
+                out, _err = child.communicate(
+                    json.dumps([str(path), session_id, str(facade.CHECKPOINT_DIR)]), timeout=seconds)
+                self.saved = child.returncode == 0 and json.loads(out) is True
+        except (subprocess.SubprocessError, OSError, ValueError):
+            pass
+        finally:
+            if child.poll() is None:
+                child.kill()
+            for pipe in (child.stdin, child.stdout, child.stderr):
+                try:
+                    pipe.close()
+                except (OSError, ValueError):
+                    pass
+            child.wait()
 
 
 def _checkpoint_in_worker(facade, path, session_id, seconds):
-    """Give only checkpoint capture a killable process on Windows."""
-    import subprocess
-    import sys
+    """Give only checkpoint capture a killable process on Windows.
 
-    try:
-        child = subprocess.run(
-            [sys.executable, "-c", _WIN_WORKER, str(Path(__file__).resolve().parents[1]), str(seconds)],
-            input=json.dumps([str(path), session_id, str(facade.CHECKPOINT_DIR)]),
-            capture_output=True, text=True,
-            encoding="utf-8", timeout=seconds, check=True,
-        )
-        return json.loads(child.stdout) is True
-    except (subprocess.SubprocessError, OSError, ValueError):
+    The process starts on its own thread, so a slow start cannot outlast the
+    deadline. At the deadline a running process is killed, and one that has not
+    started yet is killed by the thread as soon as it exists.
+    """
+    import threading
+
+    worker = _Worker()
+    thread = threading.Thread(target=worker.run, args=(facade, path, session_id, seconds), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        worker.cancel()
+        thread.join(_KILL_GRACE)
         return False
+    return worker.saved
 
 
 def _configured_mode(facade):
@@ -210,10 +316,10 @@ def _transcript(facade, hook_input, session_id):
     return None
 
 
-def _price_card(facade, model, context):
+def _price_card(facade, model, context, when):
     tiers = facade.PRICING_TIERS
     tier = tiers.get(facade._load_pricing_tier(), tiers["anthropic"])
-    return facade._counted_exact_card(model, tier, prompt_tokens=context) or {}
+    return facade._counted_exact_card(model, tier, prompt_tokens=context, as_of=when) or {}
 
 
 def _write_key(ttl):
@@ -229,7 +335,7 @@ def texts(facade, context, model, idle, ttl):
     minutes = int(idle // 60)
     hours, minutes = divmod(minutes, 60)
     size = f"{context / 1000:,.0f}K tokens at write price"
-    rate = _rate(_price_card(facade, model, context), _write_key(ttl))
+    rate = _rate(_price_card(facade, model, context, dated_cards.today(facade)), _write_key(ttl))
     if rate is not None:
         size += f", about ${context * rate / 1_000_000:,.2f} at API rates"
     cold = f"cache went cold (idle {hours}h {minutes}m)."
@@ -326,7 +432,7 @@ def _bounded_last_usage(path):
     return None, None, None
 
 
-def evaluate(facade, hook_input, now, expires=None):
+def evaluate(facade, hook_input, now, expires=None, pending=None):
     """Return a decision without emitting output or retaining any prompt text."""
     directory = _marker_dir(facade)
     _prune(facade, directory, now)
@@ -363,12 +469,18 @@ def evaluate(facade, hook_input, now, expires=None):
         "gap_key": str(ts), "told_at": now, "kind": "warn", "context": context, "model": model,
         "ttl": ttl, "session_id": session_id, "project_id": _project_id(path.parent),
     }
+    if pending is not None:
+        pending.update(state=state, text=text, path=marker_path, tried=False)
     if (mode == "ask" and not _recent_block(current, now) and not hook_input.get("attachments")
             and "[Image #" not in prompt and "[Pasted text #" not in prompt):
         from . import keepwarm_safety
         if keepwarm_safety.session_owner(facade.SNAPSHOT_DIR, session_id, now):
-            remaining = _CHECKPOINT_BUDGET if expires is None else expires - time.monotonic() - _WARNING_BUDGET
+            # Stopping the worker takes time of its own; the in-process alarm does not.
+            reserve = _WARNING_BUDGET + (0 if alarm_available else _KILL_GRACE)
+            remaining = _CHECKPOINT_BUDGET if expires is None else expires - time.monotonic() - reserve
             save = _checkpoint_saved if alarm_available else _checkpoint_in_worker
+            if pending is not None:
+                pending["tried"] = remaining > 0
             if remaining > 0 and save(facade, path, session_id, min(remaining, _CHECKPOINT_BUDGET)):
                 state["kind"] = "block"
                 state["prompt_fingerprint"] = _prompt_fingerprint(prompt, os.urandom(16).hex())
@@ -561,13 +673,13 @@ def _net_estimate(facade, block):
     handover = block.get("handover")
     if handover is None or handover["write_unknown"]:
         return None
-    old = _price_card(facade, block["model"], block["context"])
+    old = _price_card(facade, block["model"], block["context"], block["told_at"])
     old_write = _rate(old, _write_key(block["ttl"]))
     old_read = _rate(old, "cache_read")
     if old_write is None or old_read is None:
         return None
     gross = block["context"] * (old_write - old_read)
-    recipient = _price_card(facade, handover["model"], handover["context"])
+    recipient = _price_card(facade, handover["model"], handover["context"], block["told_at"])
     cost = 0.0
     for ttl in ("1h", "5m"):
         tokens = handover[f"write_{ttl}"]
@@ -685,14 +797,15 @@ def on_savings_refresh(facade, summary):
 
 
 def print_estimate(summary, cents, format_cents, period):
+    from . import savings_story
     row = summary.get(ESTIMATE_KEY) or {}
     if row.get("events"):
         amount = cents.get(ESTIMATE_KEY, 0)
         sign = "-" if amount < 0 else ""
         print(f"  + est. {LABEL}: {sign}${format_cents(abs(amount))}{period} "
-              f"({row['events']:,} fresh starts, net of handover writes) [estimated]")
+              f"({savings_story.n(row['events'], 'fresh start')}, net of handover writes) [estimated]")
     if row.get("unpriced_events"):
-        print(f"  i  {LABEL}: {row['unpriced_events']:,} fresh starts without complete cache-write pricing")
+        print(f"  i  {LABEL}: {savings_story.n(row['unpriced_events'], 'fresh start')} without complete cache-write pricing")
 
 
 def _opportunity(facade, days):

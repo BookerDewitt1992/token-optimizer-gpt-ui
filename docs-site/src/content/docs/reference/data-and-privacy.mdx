@@ -8,9 +8,9 @@ Token Optimizer runs entirely on your machine. Its normal measurement reads file
 ## No external data transmission
 
 - No core analytics upload. The separate opt-in Cowork probe/OTel flow can send data to the destination you configure.
-- Normal measurement stays local. Dashboard binding defaults to loopback; explicit LAN binding exposes it to your network. The manual desktop Keep warm action invokes the host, and an internal experimental automatic ping path can issue model requests, but production LLM pinging is disabled. Optional Cowork probe/OTel collection has its own setup and destination, not core product analytics.
+- Normal measurement stays local. Dashboard binding defaults to loopback; explicit LAN binding exposes it to your network. The manual desktop Keep warm action invokes the host. Automatic Keep-Warm also does. It is on by default in Claude Code, only after a one-line notice at a session start, and on API billing has a $3.00 rolling 24-hour budget you can raise (`keepwarm-decide set budget`, 0 is off), checked before each ping, which an in-flight reply can run past, after which automatic pings pause for 24 hours, while a subscription uses plan allowance, not dollars: it sends the paused session to your model provider again and spends plan limits or API credits. Optional Cowork probe/OTel collection has its own setup and destination, not core product analytics.
 - Install and update checks contact GitHub (`api.github.com`) to verify release integrity. No product data is sent in that request.
-- No accounts, no sign-up, no third-party services.
+- No accounts, no sign-up, no analytics services. An open dashboard page asks Google Fonts for its fonts and GitHub for the star count. Install and update checks contact GitHub, and the Claude cloud kit's installer downloads its package from the npm registry.
 
 ## What it reads
 
@@ -37,7 +37,7 @@ On macOS and Linux, every store is created with restrictive permissions: directo
 | Store | Contents | Path | Retention |
 |---|---|---|---|
 | Session metrics database | Per-session aggregates: token counts, model usage, cost estimates, session UUIDs, JSONL paths | `<plugin-data>/data/trends.db` | `TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS` (default unlimited) |
-| Per-session file cache | File-read records, content hashes, token estimates, cached content up to 50KB per file (credential-redacted) | `<plugin-data>/data/session-store/<id>.db` | Auto-deleted after 48 hours |
+| Per-session file cache | File-read records, content hashes, token estimates, cached content up to 50KB per file (credential-redacted) | `<plugin-data>/data/session-store/<id>.db` | `TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS` (default 48, 1 to 720); expired files are removed by `measure.py read-cache-clear` |
 | Checkpoints | Truncated conversation context, extracted decisions, error snippets, todos | `~/.claude/token-optimizer/checkpoints/` | `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` (default 7), newest `TOKEN_OPTIMIZER_CHECKPOINT_PER_SESSION` per session (default 5), at most `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` in total (default 400) |
 | Tool archives | Tool output at or above 4,096 characters, credential-redacted and capped at 5,242,880 characters | `<plugin-data>/data/tool-archive/<id>/` | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` (default 24) |
 | Quality cache | Per-session quality-score snapshots | `~/.claude/token-optimizer/quality-cache-*.json` | `TOKEN_OPTIMIZER_QUALITY_CACHE_RETENTION_DAYS` (default 7) |
@@ -94,7 +94,7 @@ python3 measure.py consent --reset   # revoke
 
 Consent is tracked per-runtime. Claude Code and Codex can have separate notice records; inspect the resolved config rather than assuming one record covers both. Users who saw the earlier welcome notice are backfilled only when the explicit consent key is absent; a present false value is not overwritten by that backfill.
 
-The bookmarkable dashboard URL has its own separate consent, managed with `daemon-consent`. So does Keep-Warm, which is opt-in and requires `keepwarm-enable`.
+The bookmarkable dashboard URL has its own separate consent, managed with `daemon-consent`. So does Keep-Warm: with no choice it is on after its notice, `keepwarm-decide set off` turns it off, and an earlier no stays a no.
 
 ## Transcript preservation
 
@@ -102,7 +102,7 @@ To keep history for trend analysis, on the Claude settings path, Token Optimizer
 
 On Claude Code 2.1.243+, Token Optimizer also measures whether `subagentPromptCacheTtl: "1h"` pays on your own history and recommends it. It does not set the key by default. `subagent-cache enable` applies the recommendation, `subagent-cache disable` undoes a Token Optimizer set (final), `TOKEN_OPTIMIZER_SUBAGENT_CACHE_1H=0` opts out of every write, and `TOKEN_OPTIMIZER_SUBAGENT_CACHE_1H=1` opts in to the automatic write plus its 14-day negative-payoff tripwire. It never overrides a value you set, an environment override, or a managed/project/local settings file. The payoff check reads your session transcripts locally in a background process, keeps one small verdict file in Token Optimizer's data directory, and leaves nothing off the machine. See [Subagent prompt cache](/features/subagent-cache/).
 
-The daily usage-recommendations measurement works the same way: a detached background process (spawned at session start or when the dashboard collects its data) reads your transcripts and writes `usage_recommendations.json` plus a capped history file (`usage_recommendations_history.jsonl`, 180 lines) in Token Optimizer's data directory. They feed the `recommendations` command and the dashboard's "From your own usage" section, and never leave the machine. This daily recommendations path never writes either setting. Separate explicit subagent-cache enable or the automation opt-in can write `subagentPromptCacheTtl`; compact-window advice never writes `autoCompactWindow`.
+The daily usage-recommendations measurement works the same way: a detached background process (spawned at session start or when the dashboard collects its data) reads your transcripts and writes `usage_recommendations.json` plus a capped history file (`usage_recommendations_history.jsonl`, 180 lines) in Token Optimizer's data directory. They feed the `recommendations` command and the dashboard's "From your own usage" section, and never leave the machine unless you open the dashboard to your network with a LAN host. This daily recommendations path never writes either setting. Separate explicit subagent-cache enable or the automation opt-in can write `subagentPromptCacheTtl`; compact-window advice never writes `autoCompactWindow`.
 
 ## Deleting your data
 
@@ -131,7 +131,7 @@ For a deletion request or uninstall, `purge` is one cleanup step, not a guarante
 
 ## Cross-platform
 
-Normal measurement is local on every adapter, but data paths, consent, redaction, and retention mechanisms differ. Pi has separate opt-ins and purge; Cowork may use explicitly configured org telemetry/probes; the manual desktop refresh invokes the host. Do not infer identical architecture from shared branding. On Hermes, the adapter opens `state.db` read-only and immutable (`mode=ro&immutable=1` with `PRAGMA query_only = ON`) and never writes back to it.
+Normal measurement is local on every adapter, but data paths, consent, redaction, and retention mechanisms differ. Pi has separate opt-ins and purge; Cowork may use explicitly configured org telemetry/probes; the manual desktop refresh invokes the host. Do not infer identical architecture from shared branding. On Hermes, the adapter opens `state.db` read-only and immutable (`mode=ro&immutable=1` with `PRAGMA query_only = ON`) and never writes back to it. The Hermes plugin also keeps `<hermes-home>/token-optimizer/hook-delivery.json` (per-hook call counts and times, the Python version, and a short hash of the Hermes home key, no path or user name) so `hermes-doctor` can tell real hook delivery from registration; install, purge, and an uninstall that finds the plugin remove it.
 
 ## Source available
 

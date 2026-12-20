@@ -33,13 +33,17 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.UNKNOWN_DAY_BASIS = void 0;
 exports.resolvePricedModel = resolvePricedModel;
+exports.eventCard = eventCard;
 exports.savingsEventClass = savingsEventClass;
 exports.loadSavingsSessions = loadSavingsSessions;
 exports.priceSavingsEvent = priceSavingsEvent;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const prices_generated_1 = require("./prices.generated");
 const pricing_1 = require("./pricing");
+Object.defineProperty(exports, "UNKNOWN_DAY_BASIS", { enumerable: true, get: function () { return pricing_1.UNKNOWN_DAY_BASIS; } });
 function resolvePricedModel(model, openclawDir) {
     const pricing = (0, pricing_1.getPricing)(openclawDir);
     const own = (key) => Object.prototype.hasOwnProperty.call(pricing, key);
@@ -82,6 +86,17 @@ function resolvePricedModel(model, openclawDir) {
     }
     return null;
 }
+/** The card in force on the day a past event happened. With no usable day, the
+ * cheaper of the model's dated cards, and the basis says so. A user's own rate wins. */
+function eventCard(key, card, when, rate) {
+    if (!Object.prototype.hasOwnProperty.call(prices_generated_1.GENERATED_DATED_PRICING, key) || card !== pricing_1.DEFAULT_PRICING[key])
+        return { card };
+    // The same UTC day as every other pricer (utcDay), not Date.parse.
+    if (typeof when === "string" && (0, pricing_1.utcDay)(when) !== null)
+        return { card: (0, pricing_1.datedCard)(key, when) ?? card };
+    // No usable day: the card on which this event's own billing class is cheapest.
+    return { card: (0, pricing_1.datedCard)(key, null, rate) ?? card, basis: pricing_1.UNKNOWN_DAY_BASIS };
+}
 const SAVINGS_EVENT_CLASSES = new Set(["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"]);
 function savingsEventClass(value) {
     return typeof value === "string" && SAVINGS_EVENT_CLASSES.has(value) ? value : undefined;
@@ -98,7 +113,7 @@ function loadSavingsSessions(openclawDir) {
     catch { /* session history not available */ }
     return out;
 }
-function priceSavingsEvent(tokens, eventType, session, openclawDir, tokenClass) {
+function priceSavingsEvent(tokens, eventType, session, openclawDir, tokenClass, when) {
     const amount = Number.isFinite(tokens) ? Math.abs(tokens) : 0;
     const sign = tokens < 0 ? -1 : 1;
     if (!session)
@@ -129,6 +144,7 @@ function priceSavingsEvent(tokens, eventType, session, openclawDir, tokenClass) 
     if (!total)
         return { cost: 0, unpricedTokens: amount, floorTokens: 0 };
     let cost = 0, unpricedTokens = 0, floorTokens = 0;
+    let priceBasis;
     for (const [model, weight] of weights) {
         const part = amount * weight / total;
         const key = resolvePricedModel(model, openclawDir);
@@ -136,17 +152,18 @@ function priceSavingsEvent(tokens, eventType, session, openclawDir, tokenClass) 
             unpricedTokens += part;
             continue;
         }
-        const card = (0, pricing_1.getPricing)(openclawDir)[key];
         // A class the provider does not bill (missing or zero rate) reverts to the
         // fresh-input rate: on such a card new context is charged as input.
-        const classRate = klass === "input" ? card.input
+        const rateOn = (card) => (klass === "input" ? card.input
             : klass === "cacheWrite1h" ? (card.cacheWrite1h ?? card.cacheWrite)
-                : card[klass];
-        const rate = classRate || card.input;
+                : card[klass]) || card.input;
+        const { card, basis } = eventCard(key, (0, pricing_1.getPricing)(openclawDir)[key], when, rateOn);
+        priceBasis ??= basis;
+        const rate = rateOn(card);
         cost += part * rate * (0, pricing_1.tierMultiplier)((0, pricing_1.loadPricingTier)(openclawDir), key);
         if (floor)
             floorTokens += part;
     }
-    return { cost: cost * sign, unpricedTokens, floorTokens };
+    return { cost: cost * sign, unpricedTokens, floorTokens, ...(priceBasis ? { priceBasis } : {}) };
 }
 //# sourceMappingURL=event-pricing.js.map

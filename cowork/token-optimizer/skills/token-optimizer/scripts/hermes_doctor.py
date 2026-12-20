@@ -5,14 +5,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
+from hermes_probe_python import hermes_python as _hermes_python  # noqa: F401  (tests call it here)
+from hermes_desktop_bar import desktop_bar_checks as _desktop_bar_checks
+from hermes_probe_python import last_json_line as _last_json_line, outside_requires_python as _outside_requires_python
 from runtime_env import detect_runtime, hermes_home, runtime_home
 
 # Windows: a console-subsystem child (python.exe) flashes a console window
@@ -38,6 +44,7 @@ REQUIRED_PLUGIN_FILES = (
     "hermes_state.py",
     "hermes_session.py",
     "runtime_env.py",
+    "spawn_utils.py",  # hermes_hook_bridge imports it at load time
     # v5.11.1: the installer always writes the measure-path locator when
     # measure.py exists; its absence means a broken / payload-only install.
     "measure-path",
@@ -80,6 +87,7 @@ REQUIRED_ENGINE_SCRIPTS = (
     "archive_verify.py",
     "context_intel.py",
     "read_cache.py",
+    "delta_serve.py",
     "compact_markers.py",
     "process_identity.py",
     "session_store.py",
@@ -89,6 +97,22 @@ REQUIRED_ENGINE_SCRIPTS = (
     # credential_patterns imports this at module import time (URL family split
     # under the 1,000-line ratchet); missing = import failure in the payload.
     "credential_url_patterns.py",
+    # Imported at load time by a file above (tests/test_payload_load_time_imports.py).
+    "bash_compress.py",
+    "checkpoint_state.py",
+    "codex_session.py",
+    "hint_paths.py",
+    "hook_io.py",
+    "hook_provenance.py", "shipped_hook_templates.py",
+    "hook_runtime.py", "session_activity.py",  # measure.py imports the top-level one at load
+    "path_privacy.py",
+    "plugin_env.py",
+    "recovery_output.py",
+    "refetch_fingerprint.py",
+    "reset_epoch.py",
+    "runtime_env.py",
+    "spawn_utils.py",
+    "structure_map.py",
 )
 
 # Copied into the plugin dir by hermes_install; a copy older than the checkout
@@ -134,12 +158,37 @@ print(json.dumps({"hooks": ctx.hooks, "commands": ctx.commands, "cli": ctx.cli,
 
 SKILL_INSTALL_FILES = (
     "SKILL.md",
-    "scripts/hermes_install.py",
+    "scripts/hermes_install.py", "scripts/hermes_desktop_bar.py",
     "scripts/hermes_doctor.py",
+    "scripts/hermes_probe_python.py",  # imported by hermes_doctor at load
+    "scripts/py_trust.py",  # the probe's interpreter trust gate
     "scripts/measure.py",
     "scripts/session_store.py",
     "scripts/session_store_guard.py",
     "scripts/runtime_env.py",
+    # Imported at load time by a file above (tests/test_payload_load_time_imports.py).
+    "scripts/antigravity_session.py",
+    "scripts/checkpoint_state.py",
+    "scripts/codex_io.py",
+    "scripts/codex_session.py",
+    "scripts/codex_state.py",
+    "scripts/copilot_session.py",
+    "scripts/credential_patterns.py",
+    "scripts/credential_url_patterns.py",
+    "scripts/cursor_session.py",
+    "scripts/deterministic_candidates.py",
+    "scripts/hermes_session.py",
+    "scripts/hint_paths.py",
+    "scripts/hook_io.py",
+    "scripts/hook_provenance.py", "scripts/shipped_hook_templates.py",
+    "scripts/hook_runtime.py",
+    "scripts/path_privacy.py",
+    "scripts/plugin_env.py",
+    "scripts/process_identity.py",
+    "scripts/reset_epoch.py",
+    "scripts/session_activity.py",
+    "scripts/spawn_utils.py",
+    "scripts/utf8_io.py",
 )
 
 
@@ -357,7 +406,208 @@ def _registration_checks() -> list[dict[str, str]]:
 
 
 # Completeness is separate from the legacy healthy-output counts.
-_MEASURE_PACKAGE_FILES = ('_measure/__init__.py', '_measure/_compat.py', '_measure/runtime.py', '_measure/pricing.py', '_measure/audit.py', '_measure/dashboard.py', '_measure/lifecycle.py', '_measure/sessions.py', '_measure/trends.py', '_measure/cache_policy.py', '_measure/daemon.py', '_measure/quality_archive.py', '_measure/continuity.py', '_measure/savings.py', '_measure/cli.py', '_measure/dashboard_history.py', '_measure/weekly_activity.py', '_measure/headline.py', '_measure/counted_position.py', '_measure/counted_pricing_v5.py', '_measure/transcript_backfill.py', '_measure/counted_subagents.py', '_measure/lean_resume_threshold.py', '_measure/output_reread.py', '_measure/session_effect.py', '_measure/structural_ledger.py', '_measure/structural_archives.py', '_measure/structural_listing.py', '_measure/structural_report.py', '_measure/structural_seed.py', '_measure/structural_value.py', '_measure/rework_metrics.py', '_measure/session_best.py', '_measure/savings_story.py', '_measure/savings_headline.py', '_measure/counted_orphans.py', '_measure/counted_cap.py', '_measure/archive_void_evidence.py', '_measure/cost_per_message_trend.py', '_measure/lean_resume_receivers.py', '_measure/routing_period.py', '_measure/fixture_context.py', '_measure/transcript_product.py', '_measure/periphery_exposure.py', '_measure/structure_funnel.py', '_measure/setup_attachment_counter.py', '_measure/first_read_outcomes.py', '_measure/setup_budget_monitor.py', '_measure/setup_connector_ledger.py', '_measure/first_call_context.py', '_measure/timestamp_cache.py', '_measure/token_type_split.py', '_measure/evidence_parallel.py', '_measure/ttl_period.py', '_measure/first_read_revive.py', '_measure/mcp_archive_tripwire.py', '_measure/compaction_survival.py', '_measure/archive_void_codex.py', '_measure/compression_fixture_void.py', '_measure/feature_health.py', '_measure/archive_health.py', '_measure/coverage_report.py', '_measure/file_refetch.py', '_measure/holdout_report.py', '_measure/structural_dedupe.py', '_measure/setup_step.py', '_measure/baseline_provenance.py', '_measure/own_price_card.py', '_measure/transcript_stream.py', '_measure/checkpoint_direction.py', '_measure/checkpoint_retention.py', '_measure/keepwarm_safety.py', '_measure/keepwarm_economics.py', '_measure/keepwarm_linux.py', '_measure/mod_action_booking.py', '_measure/mod_action_diagnostics.py', '_measure/mod_action_selftest.py', '_measure/install_baseline.py', '_measure/routing_credit.py', '_measure/mod_compaction_booking.py', '_measure/mod_fresh_booking.py', '_measure/quality_continuity.py', '_measure/quality_checkpoint.py', '_measure/codex_quality.py', '_measure/lease_candidate_cleanup.py', '_measure/session_store_spool.py', '_measure/upgrade_drain_control.py', '_measure/compression_scan_checkpoint.py', '_measure/status_bar_lock.py', '_measure/session_flush_lock.py', '_measure/context_reset_marker.py', '_measure/holdout_fallback.py', '_measure/dashboard_heal_claim.py', '_measure/selfheal_guard.py', '_measure/config_cache.py', '_measure/setup_observation_cache.py', '_measure/status_bar_refresh.py', '_measure/routing_default.py', '_measure/pilot_report.py', '_measure/nudge_followthrough.py', '_measure/runway_all_in.py', '_measure/session_activity.py', '_measure/routing_savings.py', '_measure/pt_resume_cues.py', '_measure/subscription_audits.py', '_measure/limit_units.py', '_measure/local_adapt.py', '_measure/prefix_cost.py', '_measure/poc_commands.py', '_measure/counted_closes.py', '_measure/counted_headline.py', '_measure/apply_safe.py', '_measure/autocompact_advice.py', '_measure/cold_guard.py', '_measure/keepwarm_auto.py', '_measure/keepwarm_rearm.py', '_measure/next_actions.py')
+_MEASURE_PACKAGE_FILES = ('_measure/__init__.py', '_measure/_compat.py', '_measure/runtime.py', '_measure/pricing.py', '_measure/audit.py', '_measure/dashboard.py', '_measure/lifecycle.py', '_measure/sessions.py', '_measure/trends.py', '_measure/cache_policy.py', '_measure/daemon.py', '_measure/quality_archive.py', '_measure/continuity.py', '_measure/savings.py', '_measure/cli.py', '_measure/dashboard_history.py', '_measure/weekly_activity.py', '_measure/headline.py', '_measure/counted_position.py', '_measure/counted_pricing_v5.py', '_measure/transcript_backfill.py', '_measure/counted_subagents.py', '_measure/lean_resume_threshold.py', '_measure/output_reread.py', '_measure/session_effect.py', '_measure/structural_ledger.py', '_measure/structural_archives.py', '_measure/structural_listing.py', '_measure/structural_report.py', '_measure/structural_seed.py', '_measure/structural_value.py', '_measure/rework_metrics.py', '_measure/session_best.py', '_measure/savings_story.py', '_measure/savings_headline.py', '_measure/counted_orphans.py', '_measure/counted_cap.py', '_measure/archive_void_evidence.py', '_measure/cost_per_message_trend.py', '_measure/lean_resume_receivers.py', '_measure/routing_period.py', '_measure/fixture_context.py', '_measure/transcript_product.py', '_measure/periphery_exposure.py', '_measure/structure_funnel.py', '_measure/setup_attachment_counter.py', '_measure/first_read_outcomes.py', '_measure/setup_budget_monitor.py', '_measure/setup_connector_ledger.py', '_measure/first_call_context.py', '_measure/timestamp_cache.py', '_measure/token_type_split.py', '_measure/evidence_parallel.py', '_measure/ttl_period.py', '_measure/first_read_revive.py', '_measure/mcp_archive_tripwire.py', '_measure/compaction_survival.py', '_measure/archive_void_codex.py', '_measure/compression_fixture_void.py', '_measure/feature_health.py', '_measure/archive_health.py', '_measure/coverage_report.py', '_measure/file_refetch.py', '_measure/holdout_report.py', '_measure/structural_dedupe.py', '_measure/setup_step.py', '_measure/baseline_provenance.py', '_measure/like_for_like.py', '_measure/model_families.py', '_measure/own_price_card.py', '_measure/transcript_stream.py', '_measure/checkpoint_direction.py', '_measure/checkpoint_retention.py', '_measure/keepwarm_safety.py', '_measure/keepwarm_economics.py', '_measure/keepwarm_budget.py', '_measure/keepwarm_linux.py', '_measure/mod_action_booking.py', '_measure/mod_action_diagnostics.py', '_measure/mod_action_selftest.py', '_measure/install_baseline.py', '_measure/routing_credit.py', '_measure/mod_compaction_booking.py', '_measure/mod_fresh_booking.py', '_measure/quality_continuity.py', '_measure/quality_checkpoint.py', '_measure/codex_quality.py', '_measure/lease_candidate_cleanup.py', '_measure/session_store_spool.py', '_measure/upgrade_drain_control.py', '_measure/compression_scan_checkpoint.py', '_measure/status_bar_lock.py', '_measure/session_flush_lock.py', '_measure/context_reset_marker.py', '_measure/holdout_fallback.py', '_measure/dashboard_heal_claim.py', '_measure/selfheal_guard.py', '_measure/config_cache.py', '_measure/setup_observation_cache.py', '_measure/status_bar_refresh.py', '_measure/routing_default.py', '_measure/pilot_report.py', '_measure/nudge_followthrough.py', '_measure/runway_all_in.py', '_measure/session_activity.py', '_measure/routing_savings.py', '_measure/pt_resume_cues.py', '_measure/subscription_audits.py', '_measure/limit_units.py', '_measure/local_adapt.py', '_measure/prefix_cost.py', '_measure/poc_commands.py', '_measure/counted_closes.py', '_measure/counted_headline.py', '_measure/apply_safe.py', '_measure/autocompact_advice.py', '_measure/cold_guard.py', '_measure/keepwarm_auto.py', '_measure/keepwarm_rearm.py', '_measure/next_actions.py', '_measure/change_list.py', '_measure/ttl_file_memo.py', '_measure/project_md_walk.py', '_measure/capacity_gain.py', '_measure/install_spend.py', '_measure/consent_inherited.py', '_measure/run_memo.py', '_measure/connector_cache.py', '_measure/dated_cards.py', '_measure/counted_foreign.py', '_measure/refetch_credit.py', '_measure/same_era.py')
+
+
+# ---------------------------------------------------------------------------
+# Hook delivery
+# ---------------------------------------------------------------------------
+# "Registered hooks" loads the plugin against a stand-in context, so it passes
+# even when the host never calls the callbacks. This check asks the host itself:
+# it calls Hermes's own invoke_hook for pre_tool_call once, for a synthetic tool and
+# only the plugin's callback, and reads the plugin's call counter before and after. It also compares the Hermes
+# home key that dispatch ran under with the one the plugin recorded in its last
+# real hook call (hook-delivery heartbeat).
+
+_DELIVERY_PROBE = r"""
+import json, sys
+out = {}
+try:
+    import hermes_cli.plugins as P
+    from hermes_constants import hermes_home_key
+except Exception as exc:
+    print(json.dumps({"error": "import", "detail": str(exc)[:200]}))
+    raise SystemExit(0)
+try:
+    manager = (getattr(P, "_delivery_manager", None) or P.get_plugin_manager)()
+    out["home_key"] = str(hermes_home_key())
+    out["python"] = "%d.%d.%d" % sys.version_info[:3]
+    try:
+        from importlib.metadata import metadata
+        out["requires_python"] = metadata("hermes-agent").get("Requires-Python")
+    except Exception:
+        out["requires_python"] = None
+    callbacks = [cb for cb in manager._hooks.get("pre_tool_call", [])
+                 if "_DELIVERY" in getattr(cb, "__globals__", {})]
+    out["pre_tool_call_callbacks"] = len(manager._hooks.get("pre_tool_call", []))
+    out["token_optimizer_uncounted"] = sum(
+        1 for cb in manager._hooks.get("pre_tool_call", [])
+        if "token_optimizer" in str(getattr(cb, "__module__", "")).replace("-", "_").lower()
+        and "_DELIVERY" not in getattr(cb, "__globals__", {}))
+    out["token_optimizer_callbacks"] = len(callbacks)
+    if callbacks:
+        counters = callbacks[0].__globals__.get("_DELIVERY_PROBES", callbacks[0].__globals__["_DELIVERY"])
+        before = counters.get("pre_tool_call", {}).get("calls", 0)
+        # Only our own callback runs: this throwaway process must not hand a synthetic tool call
+        # to other plugins' policy hooks (a guard could block it or ask a human to approve it).
+        everyone = manager._hooks["pre_tool_call"]
+        manager._hooks["pre_tool_call"] = callbacks
+        try:
+            P.invoke_hook("pre_tool_call", tool_name=sys.argv[1], args={}, task_id="to-doctor-probe", session_id="")
+        finally:
+            manager._hooks["pre_tool_call"] = everyone
+        out["calls_before"], out["calls_after"] = before, counters.get("pre_tool_call", {}).get("calls", 0)
+except Exception as exc:
+    out["error"] = "dispatch"
+    out["detail"] = str(exc)[:200]
+print(json.dumps(out))
+"""
+
+
+_LIVE_MAX_AGE_DAYS = 7
+
+
+def _live_delivery(home: Path, plugin_dir: Path) -> tuple[dict[str, str], str | None, bool]:
+    """(live check, recorded home hash, fresh). Only a real call recorded after the
+    current install, within _LIVE_MAX_AGE_DAYS, can be OK. fresh = none such yet."""
+    from hermes_hook_bridge import DELIVERY_FILE  # noqa: PLC0415
+
+    name = "Hook delivery (live)"
+    path = home / DELIVERY_FILE
+    installed = max((p.stat().st_mtime for p in (plugin_dir / "__init__.py", plugin_dir / "measure-path")
+                     if p.is_file()), default=0.0)
+    beat, _ = _load_json(path)
+    hooks = beat.get("hooks") if isinstance(beat, dict) else None
+    if not isinstance(hooks, dict) or not hooks:
+        others = [n for n, root in _profile_homes(home) if root != home and (root / DELIVERY_FILE).is_file()]
+        hint = f"; profiles with a recorded call: {', '.join(others)}" if others else ""
+        return (_check("WARN", name, f"no real hook call recorded yet in {path}{hint}. Next step: start a Hermes "
+                       "session in this home, let it run one tool call, then re-run hermes-doctor"), None, True)
+
+    def _num(value: Any, cast: Any) -> Any:
+        try:
+            return cast(value or 0)
+        except (TypeError, ValueError, OverflowError):
+            return cast(0)
+
+    calls = {str(k): _num(v.get("calls"), int) for k, v in hooks.items() if isinstance(v, dict)}
+    pre = hooks.get("pre_tool_call") if isinstance(hooks.get("pre_tool_call"), dict) else {}
+    last = _num(pre.get("last"), float)  # only the real tool hook's own stamp, finite and not ahead
+    last = last if math.isfinite(last) and 0 < last <= time.time() + 300 else 0.0
+    recorded = beat.get("home_hash") if isinstance(beat.get("home_hash"), str) else None
+    age = f"{max(0, int((time.time() - last) // 60))} min ago" if last else "unknown time"
+    detail = (f"last real hook call {age}, home hash {recorded or '?'}, python {beat.get('python', '?')}, "
+              + ", ".join(f"{k} x{v}" for k, v in sorted(calls.items())))
+    if calls.get("pre_tool_call", 0) <= 0 or not last:
+        return (_check("WARN", name, f"{detail}; no pre_tool_call from a real session yet, "
+                       "so tool hooks are unconfirmed"), recorded, False)
+    if last < installed:
+        return (_check("WARN", name, f"{detail}; that call predates the current install, so it proves nothing "
+                       "about this one. Next step: run one Hermes tool call, then re-run hermes-doctor"), recorded, True)
+    if time.time() - last > _LIVE_MAX_AGE_DAYS * 86400:
+        return (_check("WARN", name, f"{detail}; older than {_LIVE_MAX_AGE_DAYS} days, so hooks may have stopped "
+                       "since. Next step: run one Hermes tool call, then re-run hermes-doctor"), recorded, False)
+    if not recorded:
+        return (_check("WARN", name, f"{detail}; the record has no home hash, so it cannot be tied to this "
+                       "home. Next step: run one Hermes tool call, then re-run hermes-doctor"), None, False)
+    return _check("OK", name, detail), recorded, False
+
+
+def _delivery_checks() -> list[dict[str, str]]:
+    from hermes_hook_bridge import home_hash, home_hash_forms  # noqa: PLC0415
+
+    name = "Hook dispatch (synthetic probe)"
+    home = hermes_home()
+    plugin_dir = _plugin_install_dir(home)
+    if not (plugin_dir / "__init__.py").is_file():
+        return []  # the plugin-dir check already reports this
+    live, recorded, fresh = _live_delivery(home, plugin_dir)
+    # A synthetic call is never proof that real sessions fire hooks: success is INFO,
+    # and before any real call since this install, nothing here is worse than WARN.
+    bad = "WARN" if fresh else "FAIL"
+    nxt = "" if not fresh else "; next step: enable the plugin in that home, run one Hermes tool call, re-run"
+    checks = _probe_checks(name, home, bad, nxt)
+    key = next((c.pop("_key") for c in checks if "_key" in c), None)
+    if live["status"] != "OK":
+        return checks + [live]
+    if key is not None and home_hash(key) != recorded:
+        live = _check(bad, live["name"], f"{live['detail']}; Hermes now resolves home hash {home_hash(key)} "
+                      f"({key}). Hermes keeps one plugin manager per home key, so tool calls that resolve "
+                      "another home reach a manager without this plugin (a likely, not proven, cause)")
+    elif key is None and recorded not in home_hash_forms(home):
+        live = _check("WARN", live["name"], f"{live['detail']}; that hash is not the hash of {home}, so the "
+                      "call came from another home or profile and proves nothing about this one")
+    probe = next((c for c in checks if c["name"] == name), None)
+    if live["status"] == "OK" and (probe is None or probe["status"] != "INFO"):
+        why = probe["detail"] if probe else "the dispatch probe returned no result"
+        live = _check("WARN", live["name"], f"{live['detail']}; not OK because the dispatch probe failed "
+                      f"({why[:160]}), so this home's dispatch is unconfirmed")
+    return checks + [live]
+
+
+def _probe_checks(name: str, home: Path, bad: str, nxt: str) -> list[dict[str, str]]:
+    python, why = _hermes_python()
+    if python is None:
+        return [_check("WARN", name, f"{why}; set TOKEN_OPTIMIZER_HERMES_PYTHON to a trusted Python that runs Hermes")]
+    checks = _probe_run(name, home, bad, nxt, python)
+    for check in checks if why else []:
+        if check["name"] == name:
+            check["detail"] = f"{why}; {check['detail']}"
+    return checks
+
+
+def _probe_run(name: str, home: Path, bad: str, nxt: str, python: str) -> list[dict[str, str]]:
+    try:
+        # Empty private cwd (`python -c` puts it first on sys.path); -E drops the shell's PYTHON* overrides.
+        with tempfile.TemporaryDirectory(prefix="to-hermes-probe-") as cwd:
+            result = subprocess.run(
+                [python, "-E", "-X", "utf8", "-c", _DELIVERY_PROBE, "token_optimizer_doctor_probe"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=60, creationflags=_NO_WINDOW, cwd=cwd,
+            )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return [_check("WARN", name, f"could not run the Hermes hook probe with {python}: {exc}")]
+    probe = _last_json_line(result.stdout)
+    if probe is None or probe.get("error") == "import":
+        return [_check("WARN", name,
+                       f"hermes_cli is not importable from {python}; set TOKEN_OPTIMIZER_HERMES_PYTHON "
+                       "to the Python that runs Hermes to test real hook delivery")]
+    checks: list[dict[str, str]] = []
+    spec = probe.get("requires_python")
+    if _outside_requires_python(str(probe.get("python", "")), spec):
+        checks.append(_check("WARN", "Hermes Python version",
+                             f"Hermes runs on Python {probe.get('python')}, outside its declared requires-python "
+                             f"({spec}); unsupported versions can break host internals (not proven as the cause "
+                             "of missing hooks)"))
+    if probe.get("error"):
+        return checks + [_check("WARN", name, f"Hermes dispatch probe failed: {probe.get('detail', '')}")]
+    key = probe.get("home_key", "?")
+    try:
+        mine = os.path.normcase(str(home.resolve()))
+    except OSError:
+        mine = os.path.normcase(str(home))
+    if key != "?" and os.path.normcase(str(key)) != mine:
+        checks.append(_check("WARN", "Hermes home",
+                             f"Hermes resolves its home to {key} but this doctor inspected {mine}; "
+                             "set HERMES_HOME to the one Hermes runs with and re-run"))
+    if not probe.get("token_optimizer_callbacks") and probe.get("token_optimizer_uncounted"):
+        return checks + [_check("WARN", name,
+                                "the installed plugin predates delivery counters, so hook delivery cannot be "
+                                "tested; re-run: python3 hermes_install.py")]
+    if not probe.get("token_optimizer_callbacks"):
+        return checks + [_check(bad, name,
+                                f"Hermes has no token-optimizer callback for pre_tool_call under home {key} "
+                                f"({probe.get('pre_tool_call_callbacks', 0)} other callbacks): the plugin is not "
+                                f"loaded there; check plugins.enabled in that home's config.yaml and "
+                                f"`hermes plugins list`{nxt}")]
+    if int(probe.get("calls_after", 0)) > int(probe.get("calls_before", 0)):
+        res = _check("INFO", name, f"a test call through Hermes's invoke_hook reached the plugin (home {key}); "
+                     "this does not prove real sessions deliver hooks, see Hook delivery (live)")
+    else:
+        res = _check(bad, name, f"Hermes's invoke_hook ran but the plugin callback was not called "
+                     f"(home {key}); hooks register but are not delivered{nxt}")
+    res["_key"] = key if key != "?" else None
+    return checks + [res]
 
 
 def _engine_checks() -> list[dict[str, str]]:
@@ -686,9 +936,10 @@ def run_checks() -> list[dict[str, str]]:
     checks.extend(_plugin_yaml_checks())
     checks.extend(_bridge_smoke_check())
     checks.extend(_registration_checks())
+    checks.extend(_delivery_checks())
     checks.extend(_engine_checks())
     checks.extend(_freshness_checks())
-    checks.extend(_activation_check())
+    checks.extend(_activation_check() + _desktop_bar_checks())
     checks.extend(_profile_checks())
     checks.extend(_state_db_checks())
     checks.append(_dashboard_port_check())

@@ -178,7 +178,7 @@ from plugin_env import (
     interpret_flag_value,
     reclaim_orphaned_plugin_data_dirs,
     resolve_plugin_data_dir,
-    snapshot_dir_candidates,
+    runtime_opted_out, snapshot_dir_candidates,
 )
 from utf8_io import enforce_utf8_io, reexec_in_utf8_mode
 from runtime_env import (
@@ -593,7 +593,7 @@ _FALLBACK_CLAUDE_MODELS = {
     # Fable 5.1 / Mythos 5.1: cache reads are 0.025x input ($0.25), not 0.1x.
     "fable_5_1": {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5, "cache_write_1h": 20.0}, "fable_5_2": {"input": 8.0, "output": 40.0, "cache_read": 0.2, "cache_write": 10.0, "cache_write_1h": 16.0},
     "mythos_5": {"input": 10.0, "output": 50.0, "cache_read": 1.0, "cache_write": 12.5, "cache_write_1h": 20.0},
-    "mythos_5_1": {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5, "cache_write_1h": 20.0},
+    "mythos_5_1": {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5, "cache_write_1h": 20.0}, "mythos_5_2": {"input": 8.0, "output": 40.0, "cache_read": 0.2, "cache_write": 10.0, "cache_write_1h": 16.0},
     # Opus 5.5 is $4/$20 with 0.05x cache reads; Opus 4.5+ is $5/$25; Opus <=4.1 is $15/$75.
     "opus_5_5": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0},
     "opus":   {"input": 5.0,  "output": 25.0, "cache_read": 0.5,  "cache_write": 6.25,  "cache_write_1h": 10.0},
@@ -803,7 +803,7 @@ _clean_price_cards = _measure_compat.bind(_measure_providers['pricing']._clean_p
 
 
 _PROMO_MANAGED_OPENAI_KEYS = frozenset({"gpt-5.6-sol"})
-
+DATED_PRICES = {}  # model -> [{"before": day, "card": rates}], from prices.json "dated"
 
 _apply_bundled_prices = _measure_compat.bind(_measure_providers['pricing']._apply_bundled_prices, __name__, defaults=(None,))
 
@@ -964,7 +964,7 @@ _pricing_tier_label = _measure_compat.bind(_measure_providers['pricing']._pricin
 _save_pricing_tier = _measure_compat.bind(_measure_providers['pricing']._save_pricing_tier, __name__)
 
 
-_get_model_cost = _measure_compat.bind(_measure_providers['pricing']._get_model_cost, __name__, defaults=(0, 0, None, None, None, False,))
+_get_model_cost = _measure_compat.bind(_measure_providers['pricing']._get_model_cost, __name__, defaults=(0, 0, None, None, None, False, None,))
 
 
 _is_priced_model = _measure_compat.bind(_measure_providers['pricing']._is_priced_model, __name__, defaults=(None,))
@@ -1005,7 +1005,7 @@ _resolve_session_model = _measure_compat.bind(_measure_providers['pricing']._res
 _simulate_model_switch = _measure_compat.bind(_measure_providers['pricing']._simulate_model_switch, __name__, defaults=("sonnet",))
 
 
-_cost_from_model_breakdown = _measure_compat.bind(_measure_providers['pricing']._cost_from_model_breakdown, __name__, defaults=(None, None, None,))
+_cost_from_model_breakdown = _measure_compat.bind(_measure_providers['pricing']._cost_from_model_breakdown, __name__, defaults=(None, None, None, None,))
 
 
 _fmt_context_window = _measure_compat.bind(_measure_providers['runtime']._fmt_context_window, __name__)
@@ -1050,7 +1050,7 @@ _usage_buckets = _measure_compat.bind(_measure_providers['runtime']._usage_bucke
 _billed_usage_parts = _measure_compat.bind(_measure_providers['runtime']._billed_usage_parts, __name__, defaults=(None,))
 
 
-_price_usage_parts = _measure_compat.bind(_measure_providers['runtime']._price_usage_parts, __name__, defaults=(None, False, True,))
+_price_usage_parts = _measure_compat.bind(_measure_providers['runtime']._price_usage_parts, __name__, defaults=(None, False, True, None,))
 
 
 _turn_prefix_cached = _measure_compat.bind(_measure_providers['runtime']._turn_prefix_cached, __name__)
@@ -2398,7 +2398,7 @@ _CACHE_COLLAPSE_THRESHOLD_RATIO = 0.10
 _CACHE_COLLAPSE_PROMPT_COMPARABLE_FRACTION = 0.5  # next prompt >= 50% of prev prompt
 
 
-_input_and_cached_read_rates = _measure_compat.bind(_measure_providers['cache_policy']._input_and_cached_read_rates, __name__)
+_input_and_cached_read_rates = _measure_compat.bind(_measure_providers['cache_policy']._input_and_cached_read_rates, __name__, defaults=(None,))
 
 
 _claude_rates_for_model = _measure_compat.bind(_measure_providers['cache_policy']._claude_rates_for_model, __name__)
@@ -2564,9 +2564,9 @@ _keepwarm_tripwire_off = _measure_compat.bind(_measure_providers['cache_policy']
 #   * Does NOT touch the dashboard plist, the dashboard staleness-regen loop, or
 #     the dashboard install lock. The ensure-health repair below is a separate,
 #     additive, consent-gated step that only ever manages the keep-warm agent.
-#   * install REFUSES unless keepwarm_gate() allows (consent drives install).
-#     A user who has not consented (unasked/declined) or whose billing is
-#     subscription gets a printed reason and exit 1 -- nothing is written.
+#   * install REFUSES unless keepwarm_safety.scheduler_gate() allows. A user
+#     without an explicit yes gets a printed reason and exit 1 -- nothing is
+#     written. Billing is not part of that gate.
 #   * Install marker sidecar (0600) records installed_at + plist path. ensure-
 #     health's repair keys on marker AND consent: a user-deleted plist with a
 #     marker + consent=enabled is regenerated; declined/unasked/absent-marker is
@@ -2990,10 +2990,9 @@ keepwarm_spend_summary = _measure_compat.bind(_measure_providers['cache_policy']
 #   saved = meter % a cold resume would burn re-WRITING the prefix, avoided
 #   net   = saved - spend
 #
-# It is a READ-ONLY MEASUREMENT INSTRUMENT. It does NOT change keepwarm_gate():
-# subscription stays hard-off here. Flipping subscription from hard-off to
-# quota-ROI-on is a SEPARATE, explicitly-consented decision once real meter
-# samples confirm the modeled prior. Two layers:
+# It is a READ-ONLY MEASUREMENT INSTRUMENT. It decides no ping: the live gate
+# is keepwarm_safety.headless_disabled (an explicit yes, then the off switches).
+# keepwarm_gate() never allows one and only feeds the report. Two layers:
 #   * MODELED prior -- under cache-tier-weighted metering (a cache READ is far
 #     cheaper on the meter than a cache WRITE, the same shape as dollars), the
 #     meter ratio saved/spent EQUALS the dollar ratio realized/spend that
@@ -3190,7 +3189,7 @@ _SUBAGENT_CACHE_TRIPWIRE_MIN_REQUESTS = 200
 # The "turn it on" recommendation is evidence-gated on the user's own last 30
 # days: at least _SUBAGENT_CACHE_TRIPWIRE_MIN_REQUESTS subagent requests AND
 # an estimated saving of at least this multiple of the estimated 1h write
-# premium. A heavy subagent user measured -$25 net at 1.0x, so break-even is
+# premium. At 1.0x a heavy user can still come out behind, so break-even is
 # not enough: the 15% margin keeps "roughly a wash" from being recommended.
 _SUBAGENT_CACHE_AUTO_ENABLE_MARGIN = 1.15
 # The payoff scan walks real transcripts (about 9 s on a heavy history), so it
@@ -3582,13 +3581,13 @@ _session_model_reprice = _measure_compat.bind(_measure_providers['pricing']._ses
 #   * verbosity_* -- output reductions are estimated, not counted removals.
 _COUNTED_SE_EVENT_TYPES = (
     "tool_archive", "tool_archive_reexpand", "tool_archive_refetch_block",
-    "structure_map", "delta_read", "codemap_outline", "builtin_grep", "builtin_glob", "big_read_preview",
+    "structure_map", "delta_read", "delta_read_reread", "codemap_outline", "builtin_grep", "builtin_glob", "big_read_preview",
 )
 # compression_events features that are bookkeeping, not removals.
 _COUNTED_CE_EXCLUDED_FEATURES = (
     "quality_nudge", "loop_detection", "cohort_demoted", "fresh_session_nudge",
     "cache_drop_warning", "first_read_edit_followup",
-    "delta_read",  # read_cache emits both ledgers; savings_events owns this key
+    "delta_read", "delta_read_reread",  # read_cache emits both ledgers; savings_events owns this key and its debit
     "structure_map", "big_read_preview",  # same: logged to both ledgers, savings_events owns it
 )
 # Ledger events count from here; earlier months use transcript markers instead
@@ -3628,7 +3627,7 @@ _counted_media_results = _measure_compat.bind(_measure_providers['savings']._cou
 _counted_media_net_tokens = _measure_compat.bind(_measure_providers['savings']._counted_media_net_tokens, __name__)
 
 
-_counted_exact_card = _measure_compat.bind(_measure_providers['savings']._counted_exact_card, __name__, defaults=(None,))
+_counted_exact_card = _measure_compat.bind(_measure_providers['savings']._counted_exact_card, __name__, defaults=(None, None))
 
 
 _COUNTED_COVERAGE_KEYS = (
@@ -3706,7 +3705,7 @@ _purge_counted_without_transcripts = _measure_compat.bind(_measure_providers['sa
 _counted_backfill_all = _measure_compat.bind(_measure_providers['savings']._counted_backfill_all, __name__, defaults=(True,))
 
 
-_counted_session_cache_mix = _measure_compat.bind(_measure_providers['savings']._counted_session_cache_mix, __name__, defaults=("cache_read",))
+_counted_session_cache_mix = _measure_compat.bind(_measure_providers['savings']._counted_session_cache_mix, __name__, defaults=("cache_read", None))
 
 
 _counted_rollup_rows = _measure_compat.bind(_measure_providers['savings']._counted_rollup_rows, __name__, defaults=(None, None))
@@ -3719,7 +3718,6 @@ _counted_cumulative_summary = _measure_compat.bind(_measure_providers['savings']
 
 
 _dashboard_savings_data = _measure_compat.bind(_measure_providers['savings']._dashboard_savings_data, __name__, defaults=(30, False, False,))
-
 
 
 _net_realized_savings = _measure_compat.bind(_measure_providers['savings']._net_realized_savings, __name__)
@@ -4682,7 +4680,6 @@ _unlink_if_exists = _measure_compat.bind(_measure_providers['daemon']._unlink_if
 _unlink_reporting = _measure_compat.bind(_measure_providers['daemon']._unlink_reporting, __name__)
 
 
-
 _get_or_create_daemon_token = _measure_compat.bind(_measure_providers['daemon']._get_or_create_daemon_token, __name__)
 
 
@@ -4810,7 +4807,6 @@ _clear_daemon_install_failed_marker = _measure_compat.bind(_measure_providers['d
 _uninstall_launchd_daemon = _measure_compat.bind(_measure_providers['daemon']._uninstall_launchd_daemon, __name__, defaults=(False, False,))
 
 
-
 WINDOWS_TASK_NAME = (
     "TokenOptimizerCodexDashboard" if _DAEMON_RUNTIME == "codex"
     else ("TokenOptimizerHermesDashboard" if _DAEMON_RUNTIME == "hermes"
@@ -4850,7 +4846,6 @@ _install_task_scheduler_daemon = _measure_compat.bind(_measure_providers['daemon
 _uninstall_task_scheduler_daemon = _measure_compat.bind(_measure_providers['daemon']._uninstall_task_scheduler_daemon, __name__, defaults=(False, False,))
 
 
-
 # Runtime-suffix-derived (not a codex-vs-else ternary) so hermes/copilot get
 # their own unit + launcher names instead of colliding on the Claude ones, the
 # same way DAEMON_LABEL / WINDOWS_TASK_NAME already distinguish every runtime.
@@ -4885,7 +4880,6 @@ _install_systemd_user_daemon = _measure_compat.bind(_measure_providers['daemon']
 
 
 _uninstall_systemd_user_daemon = _measure_compat.bind(_measure_providers['daemon']._uninstall_systemd_user_daemon, __name__, defaults=(False, False,))
-
 
 
 _normalized_platform = _measure_compat.bind(_measure_providers['daemon']._normalized_platform, __name__)
@@ -5467,7 +5461,7 @@ _summarize_tool_output_for_recovery = _measure_compat.bind(_measure_providers['q
 _archived_response_hash = _measure_compat.bind(_measure_providers['quality_archive']._archived_response_hash, __name__)
 
 
-_codex_backfill_tool_archive = _measure_compat.bind(_measure_providers['quality_archive']._codex_backfill_tool_archive, __name__, defaults=(None, None, 20,))
+_codex_backfill_tool_archive = _measure_compat.bind(_measure_providers['quality_archive']._codex_backfill_tool_archive, __name__, defaults=(None, None, 20, None,))
 
 
 _REEXPAND_RANGES_RE = re.compile(r"\bchars ((?:\d+-\d+)(?:,\d+-\d+)*)\s*$")
@@ -6321,7 +6315,7 @@ _checkpoint_cooldown_remaining = _measure_compat.bind(_measure_providers['qualit
 _record_checkpoint_metadata = _measure_compat.bind(_measure_providers['quality_archive']._record_checkpoint_metadata, __name__, kwdefaults={'fill_pct': None, 'quality_score': None})
 
 
-_append_checkpoint_event = _measure_compat.bind(_measure_providers['quality_archive']._append_checkpoint_event, __name__, kwdefaults={'fill_pct': None, 'quality_score': None})
+_append_checkpoint_event = _measure_compat.bind(_measure_providers['quality_archive']._append_checkpoint_event, __name__, kwdefaults={'fill_pct': None, 'quality_score': None, 'placeholder': False, 'quality_unmeasured': False})
 
 
 checkpoint_stats = _measure_compat.bind(_measure_providers['quality_archive'].checkpoint_stats, __name__, defaults=(7, False,))
@@ -6632,7 +6626,7 @@ V5_FEATURES = {**__import__('_measure.keepwarm_economics', fromlist=['feature_se
         "label": "Delta Mode (Smart Re-reads)",
         "what": "When the AI re-reads a file after editing it, shows only what changed instead of the whole file.",
         "value": "This is the biggest single win. Typical sessions re-read the same file 2-5 times. Delta mode sends only what changed.",
-        "impact_pct": 20,  # based on analysis of real sessions (65%+ re-read rate)
+        "impact_pct": 20,  # rough ranking weight, not a measured saving
         "how": "Stores file content (up to 50KB per file) in a local cache. On re-read, computes a compact diff. Falls back to full re-read if the diff is too large or the file is too big.",
         "risk": "Low. If the AI needed the full file to understand the change in context, the diff alone might not be enough. This is why we fall back to full re-read on large changes (>1500 chars) and big files (>2000 lines).",
         "risk_level": "low",
@@ -6860,7 +6854,7 @@ _V5_COMPRESSION_LABELS = {
 # continuation value lives only in _estimate_behavioral_savings (estimated).
 _NON_SAVINGS_COMPRESSION_FEATURES = frozenset({
     "fresh_session_nudge", "cohort_demoted", "first_read_edit_followup",
-    "cache_drop_warning", "agent_result_skeleton", "unknown", "loop_detection", "cold_guard",
+    "cache_drop_warning", "agent_result_skeleton", "unknown", "loop_detection", "cold_guard", "delta_read_reread",
     "context_advisory_shadow", "context_size_advisory", "post_run_classify_shadow",
 })
 
@@ -7023,6 +7017,8 @@ _NUDGE_HEEDED_SQL = _counted_sql(
 _estimate_contamination_exit_savings = _measure_compat.bind(_measure_providers['savings']._estimate_contamination_exit_savings, __name__, defaults=(30,))
 
 
+# Zero-credit restores remain in the restored/served cohorts because the serve
+# happened; tokens_saved sizes the separate credit, not cohort membership.
 _CHECKPOINT_RESTORED_SQL = _counted_sql(
     "savings_events",
     "SELECT DISTINCT session_id FROM {table} "
@@ -7054,10 +7050,10 @@ _friendly_model = _measure_compat.bind(_measure_providers['pricing']._friendly_m
 _mix_label = _measure_compat.bind(_measure_providers['pricing']._mix_label, __name__)
 
 
-_model_rate_per_mtok = _measure_compat.bind(_measure_providers['pricing']._model_rate_per_mtok, __name__)
+_model_rate_per_mtok = _measure_compat.bind(_measure_providers['pricing']._model_rate_per_mtok, __name__, defaults=(None,))
 
 
-_model_output_rate_per_mtok = _measure_compat.bind(_measure_providers['pricing']._model_output_rate_per_mtok, __name__)
+_model_output_rate_per_mtok = _measure_compat.bind(_measure_providers['pricing']._model_output_rate_per_mtok, __name__, defaults=(None,))
 
 
 _session_output_fraction = _measure_compat.bind(_measure_providers['pricing']._session_output_fraction, __name__, defaults=(30,))
@@ -7074,7 +7070,6 @@ _ROUTING_BILLABLE_CLASSES = ("fresh_input", "cache_create_5m", "cache_create_1h"
                              "output", "unsplit")
 
 
-
 _foreign_savings_card_exact = _measure_compat.bind(_measure_providers['pricing']._foreign_savings_card_exact, __name__)
 
 
@@ -7084,7 +7079,7 @@ _routing_card_exact = _measure_compat.bind(_measure_providers['pricing']._routin
 _routing_model_status = _measure_compat.bind(_measure_providers['pricing']._routing_model_status, __name__)
 
 
-_routing_class_rates = _measure_compat.bind(_measure_providers['pricing']._routing_class_rates, __name__)
+_routing_class_rates = _measure_compat.bind(_measure_providers['pricing']._routing_class_rates, __name__, defaults=(None,))
 
 
 _GENERATION_KEY_RE = re.compile(r"^(opus|sonnet|haiku|fable)_(\d+)(?:_(\d+))?$")
@@ -7143,7 +7138,6 @@ _sum_tool_calls = _measure_compat.bind(_measure_providers['savings']._sum_tool_c
 
 
 _estimate_output_waste = _measure_compat.bind(_measure_providers['savings']._estimate_output_waste, __name__, defaults=(30,))
-
 
 
 _estimate_cache_drop_savings = _measure_compat.bind(_measure_providers['savings']._estimate_cache_drop_savings, __name__, defaults=(30,))
@@ -7356,16 +7350,14 @@ _SESSION_WEIGHT_MIN_ANCHOR_SESSIONS = _int_env(
     "TOKEN_OPTIMIZER_WEIGHT_MIN_ANCHOR_SESSIONS", 100)
 
 
-# Constant measuring-stick rate card ($/MTok: fresh input / output / cache-read /
-# cache-write) for the session-weight pool's HEADLINE arm. Both eras are priced at
-# these SAME rates so model-mix and vendor price drift (Sonnet 4.6 -> Sonnet 5
-# $3->$2-class generational moves, Fable 5 entering the mix) cannot leak into the
-# transformation claim -- only billed-volume behaviour (tokens per unit of work and
-# the fresh/cache class split) moves it. On this ledger that drift is ~$1.2K/mo of
-# the engine-priced per-call delta (37%); claiming it as "your transformation" would
-# be crediting Token Optimizer for Anthropic's price cuts. The engine-priced variant
-# is still computed and disclosed separately. Cache-write is deliberately priced at
-# the flat 5m rate for ALL writes so TTL-mix drift between eras cannot count either.
+# Fallback measuring-stick rate card ($/MTok: fresh input / output / cache-read /
+# cache-write) for the session-weight pool's HEADLINE arm when detailed per-model
+# class evidence is unavailable. The preferred basis is like-for-like current
+# reference pricing per model family: both eras use the same newest family card,
+# so generation/vendor drift cannot leak into the transformation while real
+# routing between families still counts. The engine-priced variant is still
+# computed and disclosed separately. Cache-write is deliberately priced at the
+# flat 5m rate for ALL writes in this fallback so TTL-mix drift cannot count.
 _WEIGHT_POOL_FLAT_RATES = {"input": 5.0, "output": 25.0, "cache_read": 0.50,
                            "cache_write": 6.25}
 

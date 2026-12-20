@@ -351,17 +351,27 @@ def _headless_latch(facade):
 
 
 def _headless_preference_disabled(facade, env):
-    from . import keepwarm_auto
+    from . import keepwarm_auto, keepwarm_budget
 
     if env.get(facade._KEEPWARM_PING_ENV):
         return 'ping-process'
     if facade._keepwarm_llm_ping_disabled(env):
         return 'kill-switch'
-    if (str(env.get('TOKEN_OPTIMIZER_KEEPWARM_HEADLESS', 'on')).strip().lower() in keepwarm_auto.OFF
-            or facade._read_config_flag('keepwarm_auto', None) is False):
+    headless = str(env.get('TOKEN_OPTIMIZER_KEEPWARM_HEADLESS', '')).strip().lower()
+    preference = facade._read_config_flag('keepwarm_auto', None)
+    if headless in keepwarm_auto.OFF or preference is False:
         return 'settings-disabled'
-    if facade.keepwarm_consent() == 'declined':
+    consent = facade.keepwarm_consent()
+    if consent == 'declined':
         return 'consent-declined'
+    if (not keepwarm_budget.settings_known(facade) or not keepwarm_budget.limit_known(facade)
+            or not keepwarm_budget.env_known(env, headless=True)):
+        return 'settings-unknown'
+    if keepwarm_budget.daily_limit(facade) <= 0:
+        return 'budget-off'
+    # Silence is on, after the notice. The environment only turns it off: a repository can set it.
+    if not (consent == 'enabled' or preference is True):
+        return keepwarm_budget.default_blocked(facade)
 
 
 def _headless_latch_reason(facade):
@@ -427,8 +437,9 @@ def _run_ping(facade, runner, command, cwd, env, context, fallback_cost):
     import math
     from .keepwarm_auto import proof_ok
 
+    # cost_usd is only ever the host's receipt. Without one the full reservation keeps counting.
     row = {'status': 'error', 'reason': 'unproved-cache-read', 'proof': False,
-           'cost_usd': fallback_cost}
+           'fallback_cost_usd': fallback_cost}
     try:
         if runner is None:
             def runner(args, folder, environment, timeout):
@@ -521,9 +532,13 @@ def fire_headless(facade, record, *, now, env=None, runner=None, live=None, mete
             return {'fired': False, 'reason': 'unpriced'}
         common = {'source': 'keepwarm-headless', 'action': 'warm', 'auto': True,
                   'session_id': sid, 'action_id': action_id, 'attempt_key': action_id,
-                  'pause_key': pause_key, 'model': model, 'prefix_proxy': context}
+                  'pause_key': pause_key, 'model': model, 'prefix_proxy': context,
+                  'dollars': decision['dollars']}
+        reserve = max(fallback, decision['reserve_usd'])
+        # The host checks this after a request, so it cannot cap one reply. A receipt past the reservation
+        # is booked in full and stops automatic pings on API billing for a day.
         command = facade._keepwarm_build_ping_cmd(sid, model, binary,
-                   budget_usd=max(facade._KEEPWARM_PING_BUDGET_USD, 2 * decision['ping_cost_usd']))
+                   budget_usd=min(reserve, decision['day_usd_left']))
         # Ask rules preserve the tool definitions while unattended prompts deny tool calls.
         settings = json.dumps({'disableAllHooks': True, 'permissions': {'ask': ['*']}})
         command.extend(['--max-turns', '1', '--permission-mode', 'default',
@@ -537,7 +552,7 @@ def fire_headless(facade, record, *, now, env=None, runner=None, live=None, mete
             return {'fired': False, 'reason': 'accounting-unavailable'}
         try:
             _append(facade._keepwarm_ledger_path(), {**common, 'status': 'firing',
-                    'ts': now, 'est_cost_usd': fallback})
+                    'ts': now, 'est_cost_usd': reserve})
             keepwarm_rearm.verify_spend(held)
             reason = _headless_preference_disabled(facade, env) if live() else 'session-changed'
             if reason:
@@ -617,7 +632,8 @@ def _headless_decision(facade, record, now, env, meters, rows):
         return {'action': 'stop', 'reason': 'cache-expired'}
     return policy.decide(facade, record['session_id'], record['prefix_proxy'], since_turn, record['model'],
                          policy.CACHE_LIFETIME if record['ttl_kind'] == '1h' else 0,
-                         *meters, now, headless=True, env=env, rows=rows)
+                         *meters, now, headless=True, env=env, rows=rows,
+                         cwd=facade._keepwarm_extract_cwd(record['transcript_path']))
 
 
 def scheduler_tick(facade, now, dry_run, env, runner):
@@ -766,6 +782,9 @@ def run_flush_worker(facade, args):
     """Arm before the refresh throttle and watch after releasing the flush lock."""
     record = None
     retry = []
+    shape = os.environ.pop('TOKEN_OPTIMIZER_END_PAYLOAD_SHAPE', None)  # session_end.PAYLOAD_SHAPE_ENV
+    if shape:
+        facade._record_hook_status('stop_payload', shape)
     try:
         def value(flag):
             return next(v for k, v in reversed(list(zip(args, args[1:]))) if k == flag)
@@ -837,7 +856,7 @@ def _watch_delay(facade, record, fd):
         decision = fire_headless(facade, record, now=now)
         if decision.get('proof'):
             return 0
-    retryable = ('headless-busy', 'ledger-locked', 'attempt-in-progress', 'not-due')
+    retryable = ('headless-busy', 'ledger-locked', 'attempt-in-progress', 'not-due', 'paid-in-flight')
     if not decision.get('fired') and decision['reason'] in retryable:
         return 5
     return None

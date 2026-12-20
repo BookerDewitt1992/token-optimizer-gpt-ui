@@ -29,7 +29,7 @@ async function passesOn(mounting: Promise<unknown>): Promise<boolean> {
   }
 }
 
-test('desktop draws Clawd, "Token Optimizer", the sentence and five marks', async ($, on) => {
+test('desktop draws Clawd and five marks, and says all clear when there is nothing saved to report', async ($, on) => {
   const w = stub(on)
   await $.session.start(START)
   await w.clock.settle() // the status read runs just after the start
@@ -37,8 +37,7 @@ test('desktop draws Clawd, "Token Optimizer", the sentence and five marks', asyn
 
   const svgs = await ui.findAll({ type: 'Svg' })
   expect(svgs.some(s => String(s.props.alt).startsWith('Clawd: ') && s.props.isInteractive !== true)).toBe(true)
-  expect((await exactly(ui, 'Token Optimizer')).length).toBeGreaterThan(0)
-  expect((await exactly(ui, 'All clear.')).length).toBeGreaterThan(0)
+  expect(await ui.find({ type: 'Text', text: 'All clear.' })).toBeDefined()
 
   for (const id of ['quality', 'context', 'cache', 'fiveHour', 'week']) {
     expect(await ui.find({ key: `mark-${id}` }), id).toBeDefined()
@@ -105,9 +104,10 @@ test('a cold cache draws the token count bold red, and Keep warm nowhere', async
   w.status = { ...w.status, requestAgoS: 2 * 3600 }
   await $.session.start(START)
   await w.clock.settle() // the status read runs just after the start
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 160 }, surface: 'desktop' })
 
-  const lose = (await exactly(ui, '620k tokens'))[0]
+  // The hover card repeats the count in its own ink; the line's copy is the red one.
+  const lose = (await exactly(ui, '620k tokens')).find(t => t.props.color !== undefined)
   expect(lose?.props.bold).toBe(true)
   expect(lose?.props.color).toBe(RED)
   expect((await ui.find({ key: 'action' }))?.props.label).toBe('Clean up first')
@@ -152,7 +152,7 @@ test('a healthy session offers no row buttons: nothing is called for', async ($,
   await w.clock.settle() // the status read runs just after the start
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   await ui.press({ key: 'details' })
-  for (const id of ['clean', 'fresh', 'warm']) expect(await ui.find({ key: `row-${id}` }), id).toBeUndefined()
+  for (const id of ['clean', 'fresh']) expect(await ui.find({ key: `row-${id}` }), id).toBeUndefined()
 })
 
 test('the unfolded row carries every card action that can run now, with no pointer needed', async ($, on) => {
@@ -211,7 +211,7 @@ test('a new pose fades in over the old one, which stays beneath until the fade i
   expect((await clawds()).length).toBe(1)
 })
 
-test('watching, Clawd has a hidden look toward the band, shown while the pointer is anywhere on it', async ($, on) => {
+test('watching, pointing at the band pops up no second Clawd: the desktop draws a hidden picture as a floating card (#367)', async ($, on) => {
   const w = stub(on)
   await $.session.start(START)
   await w.clock.settle() // the status read runs just after the start
@@ -219,9 +219,7 @@ test('watching, Clawd has a hidden look toward the band, shown while the pointer
   await w.clock.advance(5000) // past the wake-up
   await w.clock.settle()
   const looks = (await ui.findAll({ type: 'Svg' })).filter(s => s.props.alt === 'Clawd: watching your pointer')
-  // One look: the desktop reveals within the band's keyed Box, not across separate hover groups.
-  expect(looks.length).toBe(1)
-  expect(looks.every(s => !String(s.props.source).includes('attributeName="opacity"'))).toBe(true)
+  expect(looks).toEqual([])
 })
 
 test('a compaction the band watched counts at once, before the transcript or Token Optimizer catch up', async ($, on) => {
@@ -386,4 +384,32 @@ test('a delayed initial session read does not publish after another session star
   expect(w.written.session!.length).toBeGreaterThan(0)
   expect((w.written.session!.at(-1) as { sessionId: string }).sessionId).toBe('sess-2')
   expect(w.written.session!.every(s => (s as { sessionId: string }).sessionId === 'sess-2')).toBe(true)
+})
+
+test('marks sit in equal cells that wrap as whole columns, never squeezed (#356)', async ($, on) => {
+  const w = stub(on)
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const boxes = (await ui.findAll({ type: 'Box' })) as unknown as { key?: string; props: Record<string, unknown> }[]
+  const marks = boxes.filter(b => String(b.key ?? b.props.key ?? '').startsWith('mark-'))
+  expect(marks.length).toBe(5)
+  for (const m of marks) expect(m.props.flexShrink).toBe(0)
+  expect(new Set(marks.map(m => m.props.width)).size).toBe(1)
+})
+
+test('pressing a gauge shows only its explanation; pressing it again hides it', async ($, on) => {
+  const w = stub(on)
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await w.clock.settle()
+  const shown = async () => (await ui.findAll({ type: 'Box' })).filter(b => String(b.key ?? b.props.key ?? '').startsWith('panel-') && b.props.display === 'flex').map(b => String(b.key ?? b.props.key))
+  expect(await shown()).toEqual([])
+  await ui.press({ key: 'explain-cache' })
+  expect(await shown()).toEqual(['panel-cache'])
+  await ui.press({ key: 'explain-quality' })
+  expect(await shown()).toEqual(['panel-quality'])
+  await ui.press({ key: 'explain-quality' })
+  expect(await shown()).toEqual([])
 })

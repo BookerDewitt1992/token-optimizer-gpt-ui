@@ -21,7 +21,7 @@ Saved $53/30d · 1.2M kept out ↗ | Drag:context fill | compacted 1× | 2h14m |
 
 The savings headline uses the shared savings calculation: the last 30 days from $60 with tokens kept out of context when positive, otherwise a tokens-only figure from one million tokens, and nothing below those floors. The display also supports a $20 weekly floor, but the current calculation does not supply a weekly figure. It is read from the status-bar cache that `measure.py status-bar` writes, so the status line never spawns Python to get it, and in terminals with hyperlink support it is a clickable link to the dashboard's Savings page. The usage-limit fragments (the 5-hour window with its reset time, and the week) appear on Pro/Max accounts once the first API response of the session reports them, colored by pressure.
 
-When the terminal reports its width (Claude Code v2.1.153+), each row's segments reflow onto as many physical lines as the width allows instead of being clipped. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` collapses the whole thing to a single line: the first row, with the savings headline appended.
+When the terminal reports its width (Claude Code v2.1.153+), each row's segments reflow onto as many physical lines as the width allows instead of being clipped. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` collapses the whole thing to a single line: the first row, with the savings headline appended, plus the prompt cache when it is cold or has under 5 minutes left.
 
 The fill bar is color-banded so a glance tells you the state: green under 50%, yellow to 70%, orange to 80%, and red above 80%. The quality grade runs from S (90+) down to F, and carries the same value-color so a low grade reads as a warning. A `~` prefix on the grade means the cached score is older than five minutes and may not be live.
 
@@ -107,7 +107,7 @@ Automatically. The fill bar updates on every status-line render. The quality gra
 
 | Setting | Default | Notes |
 |---|---|---|
-| Layout | two rows | Row 1: model, effort, project, branch, fill + quality grade. Row 2: savings headline, resumable mark, drag, warnings, compacts, duration, agents, limits |
+| Layout | two rows | Row 1: model, effort, project, branch, fill + quality grade. Row 2: savings headline, resumable mark, drag, warnings, compacts, duration, agents, prompt cache expiry, limits |
 | Fill color bands | under 50 green, under 70 yellow, under 80 orange, 80+ red | On the used percentage |
 | Quality grades | S 90+, A 80+, B 70+, C 55+, D 40+, F below | Same score as quality scoring |
 | Staleness mark | `~` after 5 minutes | Cache older than the guard window |
@@ -119,11 +119,11 @@ Automatically. The fill bar updates on every status-line render. The quality gra
 
 ## The desktop status bar
 
-The terminal status line above has a sibling for the Claude desktop app. Token Optimizer draws a status bar above your prompt: one sentence about the most urgent thing, with at most one button, then five marks (quality grade, context fill, cache countdown, 5-hour limit, weekly limit) that open a card on hover. The arrow beside Clawd unfolds branch, session time, tool calls, compactions, the last checkpoint, and the tokens Token Optimizer saved you in the last 30 days, ending with a **Full dashboard** link that opens the dashboard in your browser. Clawd acts out what the session is doing, from thinking and typing to compacting, a cold cache, or napping.
+The terminal status line above has a sibling for the Claude desktop app. Token Optimizer draws a status bar above your prompt: one sentence about the most urgent thing, with at most one button, then five marks (quality grade, context fill, cache countdown, 5-hour limit, weekly limit) that open an explanation when clicked. The ▾ button at the end of the buttons unfolds branch, session time, tool calls, compactions, and the last checkpoint. When all is calm the headline shows what you have saved since install; **Dashboard ↗**, with the buttons, opens the dashboard in your browser. Clawd acts out what the session is doing, from thinking and typing to compacting, a cold cache, or napping.
 
 Buttons: **Clean up** compacts with Token Optimizer's guidance. **Start fresh** asks for a second click, then saves a checkpoint, clears, and hands the checkpoint to your first message. **Keep warm** is a manual cache refresh, covered in [Keep-Warm](/features/keep-warm/#the-manual-keep-warm-button).
 
-The cache countdown prefers Claude Code's native `prompt_cache` object (v2.1.251+), bridged by the terminal status line: TTL, expiry, and warm/cold state describe the main conversation, not subagents. When that bridge is unavailable, it falls back to a transcript-based estimate: 1 hour on Claude plans or 5 minutes on the API. Native and estimated sources are distinguished; no countdown is shown without an anchor. Use the -/+ size control for a remembered one-line/full choice, or `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` for the initial desktop and terminal size. Hide the bar with `TOKEN_OPTIMIZER_STATUS_BAR=0`, or keep Clawd still with `TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE=0`, in your settings `env`. Install steps and requirements are in [Claude desktop app](/install/claude-desktop/).
+The cache countdown prefers Claude Code's native `prompt_cache` object (v2.1.251+), bridged by the terminal status line: TTL, expiry, and warm/cold state describe the main conversation, not subagents. When that bridge is unavailable, it falls back to a transcript-based estimate: 1 hour on Claude plans or 5 minutes on the API. Native and estimated sources are distinguished; no countdown is shown without an anchor. The desktop band adapts to the window width; `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` affects the terminal line. Hide the bar with `TOKEN_OPTIMIZER_STATUS_BAR=0`, or keep Clawd still with `TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE=0`, in your settings `env`. Install steps and requirements are in [Claude desktop app](/install/claude-desktop/).
 
 ### How the savings figure refreshes
 
@@ -146,7 +146,7 @@ The 30-day savings figure is counted once for the whole machine, not once per se
 
 ## Related environment variables
 
-The status line is installed and removed by the `setup-quality-bar` command and the `quality_bar_disabled` config key, both defined in the [configuration reference](/reference/configuration/). One environment variable shapes it directly: `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` forces the single-line layout described above.
+The status line is installed and removed by the `setup-quality-bar` command and the `quality_bar_disabled` config key, both defined in the [configuration reference](/reference/configuration/). Three environment variables shape it directly: `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` forces the single-line layout described above, `TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0` hides the savings headline in both layouts, and `TOKEN_OPTIMIZER_STATUS_CACHE=0` hides the prompt cache expiry. The expiry shows minutes left only when your `statusLine` sets a `refreshInterval` of 60 or less; otherwise it shows the clock time the cache expires, because the line does not redraw while you are idle.
 
 ## Platform availability
 

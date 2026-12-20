@@ -15,6 +15,8 @@ import json
 import time
 from typing import Any, Optional
 
+from path_privacy import safe_path
+
 
 def bump_reset_epoch(conn) -> None:
     """Increment the reset epoch inside the caller's open transaction."""
@@ -127,8 +129,8 @@ class ResetEpochMixin:
                 read_count, content_hash, last_access,
                 last_replacement_fingerprint, last_replacement_type,
                 repeat_replacement_count, last_structure_reason,
-                last_structure_confidence, last_tool_use_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_structure_confidence, last_tool_use_id, delta_debit_tokens)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(file_path) DO UPDATE SET
                  mtime_ns=excluded.mtime_ns,
                  size_bytes=excluded.size_bytes,
@@ -142,7 +144,8 @@ class ResetEpochMixin:
                  repeat_replacement_count=excluded.repeat_replacement_count,
                  last_structure_reason=excluded.last_structure_reason,
                  last_structure_confidence=excluded.last_structure_confidence,
-                 last_tool_use_id=excluded.last_tool_use_id
+                 last_tool_use_id=excluded.last_tool_use_id,
+                 delta_debit_tokens=excluded.delta_debit_tokens
             """,
             (
                 file_path,
@@ -159,6 +162,7 @@ class ResetEpochMixin:
                 entry.get("last_structure_reason", ""),
                 float(entry.get("last_structure_confidence", 0.0)),
                 entry.get("last_tool_use_id", ""),
+                int(entry.get("delta_debit_tokens", 0) or 0),
             ),
         )
 
@@ -173,5 +177,5 @@ def refresh_message(file_path: str, written: Any) -> str:
     """
     if written is False:
         return (f"[Read Cache] Refresh skipped (reset-epoch guard dropped the write: "
-                f"context reset or unreadable epoch since the edit): {file_path}")
-    return f"[Read Cache] Refreshed after edit: {file_path}"
+                f"context reset or unreadable epoch since the edit): {safe_path(file_path)}")
+    return f"[Read Cache] Refreshed after edit: {safe_path(file_path)}"

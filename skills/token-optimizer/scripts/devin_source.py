@@ -17,27 +17,28 @@ ALLOWED_MODULES = frozenset(Path(name).stem for name in PAYLOAD)
 
 # Repo names outside the installed closure must never fall back to sys.path.
 REPO_MODULES = frozenset((
-    '_measure', '_tomli', 'hook_skip_log', 'lean_resume_carry', 'structural',
+    '_measure', '_tomli', 'hook_late_output', 'hook_skip_log', 'lean_resume_carry', 'structural',
     'activity_tracker', 'adapter_hook_command', 'antigravity_doctor', 'antigravity_hook_bridge', 'antigravity_install',
     'antigravity_proto', 'antigravity_session', 'antigravity_state', 'archive_result',
-    'bash_compress', 'bash_search_results', 'bash_compress_hook', 'bash_hook', 'bash_whitelist', 'benchmark', 'big_noncode_read', 'cloud_kit',
+    'bash_compress', 'bash_search_results', 'bash_compress_hook', 'bash_hook', 'bash_whitelist', 'benchmark', 'big_noncode_read', 'delta_serve', 'cloud_kit',
     'build_output_compress', 'compact_markers', 'process_identity', 'codex_command_compress', 'codex_compact_prompt', 'codex_doctor',
     'codex_hook_bridge', 'codex_hook_provenance', 'codex_install', 'codex_io', 'codex_log_index', 'codex_models',
     'codex_session', 'codex_state', 'codex_statusline', 'command_filters',
     'compression_backfill', 'compression_log', 'context_intel', 'context_pressure',
     'copilot_doctor', 'copilot_hook_bridge', 'copilot_install', 'copilot_session',
     'copilot_state', 'copilot_vscode', 'cowork_doctor', 'cowork_install',
-    'credential_patterns', 'heal_report', 'hook_heal', 'hook_provenance', 'owned_hooks',
+    'credential_patterns', 'heal_report', 'quality_silence', 'hook_heal', 'hook_provenance', 'owned_hooks',
     'shipped_hook_templates', 'shipped_starter_hooks', 'cursor_doctor', 'cursor_hook_bridge', 'cursor_install',
     'cursor_session', 'cursor_state', 'dashboard_assets', 'delta_diff', 'detectors', 'deterministic_candidates',
     'devin_compress', 'devin_doctor', 'devin_hooks', 'devin_install', 'devin_source', 'devin_state',
     'devin_verify', 'go_cargo_test_compress', 'command_compress_extra', 'grok_doctor', 'grok_hook_bridge', 'grok_install', 'grok_session',
-    'grok_state', 'hermes_doctor', 'hermes_hook_bridge', 'hermes_install', 'hermes_session',
+    'grok_state',
+    'hermes_desktop_bar', 'hermes_doctor', 'hermes_probe_python', 'hermes_hook_bridge', 'hermes_install', 'hermes_session',
     'hermes_state', 'hermes_tool_hooks', 'hook_io', 'hook_runtime', 'injection', 'install_reconcile', 'measure',
     'outline', 'pipeline_analyzer', 'plugin_env', 'py_trust', 'quality_cache_gate',
     'read_cache', 'recovery_output', 'refetch_fingerprint', 'refetch_guard', 'routing_advisor',
-    'reset_epoch', 'runtime_env', 'session_activity', 'session_store', 'spawn_utils', 'structure_map', 'structure_map_ts',
-    'structure_replay', 'thrash_guard', 'token_estimate', 'tool_search_diagnostic', 'utf8_io', 'archive_window', 'checkpoint_state',
+    'reset_epoch', 'runtime_env', 'session_activity', 'session_end', 'session_store', 'spawn_utils', 'structure_map', 'structure_map_ts',
+    'structure_replay', 'thrash_guard', 'token_estimate', 'tool_search_diagnostic', 'transcript_scan_bound', 'utf8_io', 'archive_window', 'checkpoint_state',
     'cursor_audit',
     'cursor_coach',
     'cursor_bridge_checkpoint', 'cursor_bridge_payload', 'cursor_bridge_rewrite', 'cursor_bridge_rollup',
@@ -51,7 +52,7 @@ REPO_MODULES = frozenset((
     'archive_verify', 'codemap', 'codemap_hint', 'codemap_index', 'codemap_ledger', 'codemap_reread',
     'coverage_funnel', 'hint_paths', 'holdout', 'post_run_classify', 'large_transcripts', 'preserved_reinject', 'session_store_guard',
     # Added by 5.13.70+ (settings backup + builtin tools + pipe/file compress + visibility rule + emit safety gate + benchmark fixtures dir).
-    'settings_backup', 'builtin_tool_compress', 'pipe_file_compress', 'visibility_rule', 'emit_safety_gate', 'fixtures', 'large_output_policy', 'hook_fastpath',
+    'settings_backup', 'builtin_tool_compress', 'pipe_file_compress', 'visibility_rule', 'emit_safety_gate', 'fixtures', 'large_output_policy', 'hook_fastpath', 'path_privacy',
 ))
 
 class SourceOnly(importlib.abc.MetaPathFinder, importlib.abc.Loader):

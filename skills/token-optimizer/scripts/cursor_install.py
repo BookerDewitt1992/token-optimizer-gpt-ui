@@ -50,6 +50,8 @@ _PAYLOAD_MODULES = (
     "structure_map_ts.py",
     "read_cache.py",
     "big_noncode_read.py",
+    "delta_serve.py",
+    "path_privacy.py",  # read_cache, delta_serve, session_store import it at module load
     "compact_markers.py",
     "process_identity.py",
     "cursor_state.py",

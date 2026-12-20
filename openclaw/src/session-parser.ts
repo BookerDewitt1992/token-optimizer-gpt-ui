@@ -1,10 +1,10 @@
 /**
- * OpenClaw session JSONL parser.
+ * OpenClaw session parser.
  *
- * Reads ~/.openclaw/agents/{agentId}/sessions/{sessionId}.jsonl
- * and normalizes into AgentRun objects.
+ * Parses session transcript lines (from either storage generation; see
+ * session-sources.ts) into AgentRun objects.
  *
- * OpenClaw JSONL differences from Claude Code:
+ * OpenClaw record differences from Claude Code:
  * - Token fields: inputTokens, outputTokens, totalTokens (no cache breakdown)
  * - Agent-scoped: sessions live under agent directories
  * - No subagent nesting (agents are top-level)
@@ -13,7 +13,14 @@
 import * as fs from "fs";
 import * as path from "path";
 import { AgentRun, TokenBreakdown, Outcome, TurnData, CostlyPrompt } from "./models";
-import { normalizeModelName, calculateCost } from "./pricing";
+import {
+  findAgentSqliteDatabases,
+  findSessionSources,
+  parseSessionSource,
+  readLinesFromRef,
+  sessionSourceFromRef,
+} from "./session-sources";
+import { normalizeModelName, calculateCost, unknownDayBasis } from "./pricing";
 
 interface UsageBucket {
   input: number;
@@ -22,7 +29,7 @@ interface UsageBucket {
   cacheWrite: number;
   cacheWrite1h: number;
   cacheWrite5m: number;
-  model: string;
+  model: string; at: string | null; // at: this record's own stamp (UTC day picks a dated card)
 }
 
 const HOME = process.env.HOME ?? process.env.USERPROFILE ?? "";
@@ -292,17 +299,18 @@ export function parseSession(
   agentName: string,
   openclawDir?: string
 ): AgentRun | null {
-  let content: string;
-  try {
-    const stat = fs.statSync(filePath);
-    if (stat.size > 50 * 1024 * 1024) return null; // Skip files >50MB to prevent OOM
-    content = fs.readFileSync(filePath, "utf-8");
-  } catch {
-    return null;
-  }
+  const source = sessionSourceFromRef(filePath);
+  if (!source) return null;
+  return parseSessionSource(source, agentName, openclawDir);
+}
 
-  const lines = content.split("\n");
-
+export function parseSessionLines(
+  lines: string[],
+  sessionId: string,
+  sourcePath: string,
+  agentName: string,
+  openclawDir?: string
+): AgentRun | null {
   let totalInput = 0;
   let totalOutput = 0;
   let totalCacheRead = 0;
@@ -431,7 +439,7 @@ export function parseSession(
             cacheWrite,
             cacheWrite1h,
             cacheWrite5m,
-            model: modelId,
+            model: modelId, at: typeof record.timestamp === "string" ? record.timestamp : null,
           });
         } else {
           previous.input = Math.max(previous.input, inputForCost);
@@ -463,18 +471,16 @@ export function parseSession(
 
   if (messageCount === 0) return null;
 
+  let priceBasis: string | undefined;
   for (const usage of requestUsage.values()) {
+    const normalizedModel = normalizeModelName(usage.model) ?? usage.model;
     const bucket = modelTokenBuckets[usage.model] ??= {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, cacheWrite5m: 0};
     for (const key of ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h", "cacheWrite5m"] as const) bucket[key] += usage[key];
-    totalInput += usage.input;
-    totalOutput += usage.output;
-    totalCacheRead += usage.cacheRead;
-    totalCacheWrite += usage.cacheWrite;
-    totalCacheWrite1h += usage.cacheWrite1h;
-    totalCacheWrite5m += usage.cacheWrite5m;
+    totalInput += usage.input; totalOutput += usage.output; totalCacheRead += usage.cacheRead;
+    totalCacheWrite += usage.cacheWrite; totalCacheWrite1h += usage.cacheWrite1h; totalCacheWrite5m += usage.cacheWrite5m;
+    priceBasis ??= unknownDayBasis(usage.model || normalizedModel, openclawDir, usage.at);
     const current = modelUsage.get(usage.model) ?? 0;
     modelUsage.set(usage.model, current + usage.input + usage.output + usage.cacheRead + usage.cacheWrite);
-    const normalizedModel = normalizeModelName(usage.model) ?? usage.model;
     const callCost = calculateCost(
       {
         input: usage.input,
@@ -489,7 +495,7 @@ export function parseSession(
       {
         cacheWrite1hTokens: usage.cacheWrite1h,
         cacheWrite5mTokens: usage.cacheWrite5m,
-      }
+      }, usage.at
     );
     if (callCost > 0) pricedUsageSeen = true;
     exactCostUsd += callCost;
@@ -535,13 +541,13 @@ export function parseSession(
     : calculateCost(tokens, dominantModelRaw || model, openclawDir, {
         cacheWrite1hTokens: totalCacheWrite1h,
         cacheWrite5mTokens: totalCacheWrite5m,
-      });
+      }, firstTs);
 
   const topic = firstUserText ? extractTopic(firstUserText) : undefined;
 
   return {
     system: "openclaw",
-    sessionId: path.basename(filePath, ".jsonl"),
+    sessionId,
     agentName,
     project: agentName, // OpenClaw scopes by agent, not project
     timestamp: firstTs ?? new Date(),
@@ -555,9 +561,9 @@ export function parseSession(
     outcome,
     messageCount,
     toolsUsed: Array.from(toolsUsed).sort(),
-    sourcePath: filePath,
+    sourcePath,
     cacheWrite1hTokens: totalCacheWrite1h,
-    cacheWrite5mTokens: totalCacheWrite5m,
+    cacheWrite5mTokens: totalCacheWrite5m, ...(priceBasis ? { priceBasis } : {}),
     ...(topic ? { topic } : {}),
   };
 }
@@ -610,16 +616,17 @@ export function scanAllSessions(
   days: number = 30
 ): AgentRun[] {
   const agents = listAgents(openclawDir);
+  const agentDbs = findAgentSqliteDatabases(openclawDir);
   const allRuns: AgentRun[] = [];
 
   for (const agent of agents) {
     const sessionIndex = loadSessionIndex(openclawDir, agent);
-    const files = findSessionFiles(openclawDir, agent, days);
-    for (const { filePath, agentName, sessionId } of files) {
-      const run = parseSession(filePath, agentName, openclawDir);
+    const sources = findSessionSources(openclawDir, agent, days, agentDbs);
+    for (const { source, agentName, sessionId } of sources) {
+      const run = parseSessionSource(source, agentName, openclawDir);
       if (!run) continue;
 
-      // If JSONL parsing yielded zero tokens, fall back to sessions.json
+      // If transcript parsing yielded zero tokens, fall back to sessions.json
       if (run.tokens.input === 0 && run.tokens.output === 0) {
         const indexed = sessionIndex.get(sessionId);
         if (indexed) {
@@ -628,7 +635,7 @@ export function scanAllSessions(
           run.costUsd = calculateCost(run.tokens, run.model, openclawDir, {
             cacheWrite1hTokens: run.cacheWrite1hTokens ?? 0,
             cacheWrite5mTokens: run.cacheWrite5mTokens ?? 0,
-          });
+          }, run.timestamp);
         }
       }
 
@@ -657,16 +664,9 @@ export function parseSessionTurns(
   filePath: string,
   openclawDir?: string
 ): TurnData[] {
-  let content: string;
-  try {
-    const stat = fs.statSync(filePath);
-    if (stat.size > 50 * 1024 * 1024) return []; // Skip files >50MB to prevent OOM
-    content = fs.readFileSync(filePath, "utf-8");
-  } catch {
-    return [];
-  }
-
-  return parseSessionTurnsFromLines(content.split("\n"), openclawDir);
+  const lines = readLinesFromRef(filePath);
+  if (!lines) return [];
+  return parseSessionTurnsFromLines(lines, openclawDir);
 }
 
 /**
@@ -853,7 +853,7 @@ function parseSessionTurnsFromLines(
     const costUsd = calculateCost(tokens, modelRaw || model, openclawDir, {
       cacheWrite1hTokens: cacheWrite1h,
       cacheWrite5mTokens: cacheWrite5m,
-    });
+    }, nextAssistant.timestamp ?? current.timestamp);
 
     turns.push({
       turnIndex: turnIndex++,
@@ -905,16 +905,8 @@ export function extractCostlyPrompts(
   // once inside parseSessionTurns and once here to walk for user text. Reusing the
   // lines also makes the turn-index pairing immune to the file changing between
   // two separate reads.)
-  let content: string;
-  try {
-    const stat = fs.statSync(filePath);
-    if (stat.size > 50 * 1024 * 1024) return [];
-    content = fs.readFileSync(filePath, "utf-8");
-  } catch {
-    return [];
-  }
-
-  const lines = content.split("\n");
+  const lines = readLinesFromRef(filePath);
+  if (!lines) return [];
 
   // Get per-turn token/cost data, walking in document order so we can pair each
   // user message with the matching turn by turnIndex.

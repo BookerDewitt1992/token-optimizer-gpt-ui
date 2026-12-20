@@ -10,14 +10,58 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
+
+from . import own_price_card
 
 LIMIT_UNITS_LABEL = "share of window, modeled at API-rate weights"
 
 
-def _resolve_card(facade, model, tier=None, per_request=False, full_input=0):
-    """Return the exact rate card dict for *model*, or None if unknown (R9/R10)."""
+def net_positive_debit(by_category, debit_key, credit_key):
+    debit = by_category.pop(debit_key, None)
+    if not debit:
+        return 0, 0.0, 0
+    d_tok = int(debit.get("tokens_saved", 0) or 0)
+    d_cost = float(debit.get("cost_saved_usd", 0.0) or 0.0)
+    d_events = int(debit.get("events", 0) or 0)
+    credit = by_category.setdefault(credit_key, {"events": 0, "tokens_saved": 0, "cost_saved_usd": 0.0})
+    credit["tokens_saved"] = int(credit.get("tokens_saved", 0) or 0) - d_tok
+    credit["cost_saved_usd"] = round(float(credit.get("cost_saved_usd", 0.0) or 0.0) - d_cost, 4)
+    return -2 * d_tok, -2 * d_cost, -d_events
+
+
+def net_delta_reread_compression(by_feature):
+    out = {feature: dict(data) for feature, data in (by_feature or {}).items()}
+    debit = out.pop("delta_read_reread", None)
+    if not debit:
+        return out
+    target = out.setdefault("delta_read", {
+        "events": 0, "original_tokens": 0, "compressed_tokens": 0,
+        "tokens_saved": 0, "cost_saved_usd": 0.0,
+    })
+    for key in ("original_tokens", "compressed_tokens", "tokens_saved",
+                "unpriced_credit_tokens", "unpriced_debit_tokens", "unpriced_tokens"):
+        target[key] = int(target.get(key, 0) or 0) + int(debit.get(key, 0) or 0)
+    target["cost_saved_usd"] = round(
+        float(target.get("cost_saved_usd", 0.0) or 0.0)
+        + float(debit.get("cost_saved_usd", 0.0) or 0.0), 6)
+    return out
+
+
+def net_delta_reread_tokens(rows):
+    out = dict(rows or {})
+    debit = int(out.pop("delta_read_reread", 0) or 0)
+    if debit:
+        out["delta_read"] = int(out.get("delta_read", 0) or 0) + debit
+    return out
+
+
+def _resolve_card(facade, model, tier=None, per_request=False, full_input=0, as_of=None):
+    """Return the exact rate card dict for *model*, or None if unknown (R9/R10).
+
+    `as_of` is the moment a past request ran; without it the current card applies."""
     if not model:
         return None
     if tier is None:
@@ -32,6 +76,9 @@ def _resolve_card(facade, model, tier=None, per_request=False, full_input=0):
         key = norm_fn(model)
         if key:
             rates = pricing[key]
+            if as_of is not None:
+                from . import dated_cards
+                rates = dated_cards.card_on(facade, key, rates, as_of)
             if per_request and full_input > lc_threshold and key in lc_pricing:
                 rates = lc_pricing[key]
             return rates
@@ -50,9 +97,9 @@ def _resolve_card(facade, model, tier=None, per_request=False, full_input=0):
     return rates
 
 
-def model_card_ratios(facade, model, tier=None, per_request=False, full_input=0):
+def model_card_ratios(facade, model, tier=None, per_request=False, full_input=0, as_of=None):
     """Return input-normalized class multipliers from the exact model card, or None."""
-    rates = _resolve_card(facade, model, tier=tier, per_request=per_request, full_input=full_input)
+    rates = _resolve_card(facade, model, tier=tier, per_request=per_request, full_input=full_input, as_of=as_of)
     if not rates:
         return None
     inp = float(rates.get("input") or 0.0)
@@ -204,7 +251,7 @@ def log_expand_round_trip(facade, session_id, tool_use_id, feature="tool_archive
         cr_tokens, model = int(req[0] or 0), str(req[1] or "")
         if cr_tokens <= 0:
             return {"logged": False, "round_trip_unknown": True, "tokens": 0, "cost_usd": 0.0}
-        ratios = model_card_ratios(facade, model)
+        ratios = model_card_ratios(facade, model, as_of=expand_ts or time.time())
         cost_usd = 0.0
         if ratios is not None:
             cost_usd = cr_tokens * ratios["cache_read_rate_per_m"] / 1e6
@@ -332,7 +379,7 @@ def plan_limits_summary(facade, conn, days, summary=None, counted=None, default_
                 "cache_read": 0.0, "output": 0.0}
     model_weights = {}
 
-    for (raw,) in conn.execute(f"SELECT {parent} FROM session_log WHERE {side}"):
+    for (raw,) in conn.execute(f"SELECT {parent} FROM session_log WHERE {side} " + own_price_card.own_rows_sql(facade)):
         try:
             daily = json.loads(raw or "{}")
         except (TypeError, ValueError):

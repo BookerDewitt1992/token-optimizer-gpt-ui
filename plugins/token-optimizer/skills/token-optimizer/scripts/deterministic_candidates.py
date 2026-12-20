@@ -49,13 +49,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from credential_patterns import CommandMarks, scrub_command_syntax
+from credential_patterns import CommandMarks, scrub_command_syntax; import path_privacy
 
 # Part of the cache key. Bump when the SHAPE of stored examples changes, so a cache
 # written by an older algorithm (possibly holding an example the newer scrubbers would
 # have blanked) is never served again. 3: command-shape secret scrubbers (review F4).
 # 4: advisor turns priced per part (a cached total priced every turn at one model).
-ALGO_VERSION = 4
+ALGO_VERSION = 6  # 5 was also written while the cuts came before the redactor
 BASIS = "measured on your transcripts"
 USED_NOT_SAVED_NOTE = "Moving a step to code removes those turns; the saving is at most this much."
 PROGRESS_MIN_INTERVAL_S = 2.0
@@ -418,13 +418,12 @@ class Call:
 
 
 class Turn:
-    __slots__ = ("fresh", "cr", "cc", "cc1h", "cc5m", "out", "model", "reply_chars", "ut", "usage")
+    __slots__ = ("fresh", "cr", "cc", "cc1h", "cc5m", "out", "model", "reply_chars", "ut", "usage", "day")
 
     def __init__(self, ut):
         self.fresh = self.cr = self.cc = self.cc1h = self.cc5m = self.out = 0
         self.model = "unknown"
-        # Raw usage, kept only when it carries advisor iterations (priced per part).
-        self.usage = None
+        self.usage = self.day = None  # raw usage (advisor iterations only); time of the call
         self.reply_chars = 0
         self.ut = ut
 
@@ -541,7 +540,7 @@ class _KeyMaker:
     def command(self, raw: str) -> tuple[str, str, bool, str]:
         hit = self._cmd_memo.get(raw)
         if hit is None:
-            clean = self.redact(raw[:INLINE_READ_CHARS])
+            clean = path_privacy.redact_for_cut(raw, INLINE_READ_CHARS, redact=self.redact, strict=True)[:INLINE_READ_CHARS]
             inline = split_inline_script(clean)
             if inline is not None:
                 head, body = inline
@@ -561,7 +560,7 @@ class _KeyMaker:
         return hit
 
     def prompt(self, raw: str) -> str:
-        clean = self.redact(raw[:1500])
+        clean = path_privacy.redact_for_cut(raw, 1500, redact=self.redact, strict=True)[:1500]
         return normalise_command(clean, max_chars=PROMPT_KEY_CHARS)
 
     def generic(self, name: str, inp: dict) -> tuple[str, str]:
@@ -573,7 +572,7 @@ class _KeyMaker:
             elif isinstance(v, bool):
                 parts.append(f"{k}={str(v).lower()}")
             elif isinstance(v, str):
-                s = normalise_command(self.redact(v[:300]), max_chars=60)
+                s = normalise_command(path_privacy.redact_for_cut(v, 300, 600, self.redact, True)[:300], max_chars=60)
                 parts.append(f"{k}={s}")
             else:
                 parts.append(f"{k}=<{type(v).__name__}>")
@@ -711,7 +710,7 @@ def extract_claude(path: Path | str, keys: _KeyMaker, seen_ids: set,
                     turn_by_req[rid] = tidx
                     local_ids.add(rid)
             turn = trace.turns[tidx]
-            usage = msg.get("usage")
+            usage, turn.day = msg.get("usage"), turn.day or rec.get("timestamp")
             if isinstance(usage, dict):
                 cc_obj = usage.get("cache_creation")
                 cc_obj = cc_obj if isinstance(cc_obj, dict) else {}
@@ -842,7 +841,7 @@ def extract_codex(path: Path | str, keys: _KeyMaker, seen_ids: set,
         nonlocal open_turn
         if open_turn is None:
             open_turn = trace.new_turn()
-            trace.turns[open_turn].model = model
+            trace.turns[open_turn].model, trace.turns[open_turn].day = model, rec.get("timestamp")
         return open_turn
 
     def add_reply(n_agent: int, n_msg: int) -> None:
@@ -1229,7 +1228,7 @@ def _price_turns(traces: list[Trace], turns: Iterable[tuple[int, int]], price: P
                  split: SplitFn | None = None) -> dict[str, Any]:
     fresh = cr = cc = out = 0
     cost = 0.0
-    priced = unpriced = 0
+    priced, unpriced, basis, unknown_day = 0, 0, None, getattr(price, "unknown_day", None)
     for si, ti in turns:
         t = traces[si].turns[ti]
         turn_cost = 0.0
@@ -1239,7 +1238,8 @@ def _price_turns(traces: list[Trace], turns: Iterable[tuple[int, int]], price: P
             cr += p_cr
             cc += p_cc
             out += p_out
-            c = price(pm, p_fresh, p_out, p_cr, p_cc, p_1h, p_5m)
+            c = price(pm, p_fresh, p_out, p_cr, p_cc, p_1h, p_5m, *([t.day] if unknown_day else []))
+            basis = basis or (unknown_day(pm, t.day) if unknown_day else None)
             if c is None or (c == 0 and (p_fresh or p_cr or p_cc or p_out)):
                 turn_unpriced = True
             else:
@@ -1256,8 +1256,7 @@ def _price_turns(traces: list[Trace], turns: Iterable[tuple[int, int]], price: P
         "output_tokens": out,
         "total_tokens": input_tokens + out,
         "cost_usd": round(cost, 4),
-        "cost_complete": unpriced == 0,
-        "turns": priced + unpriced,
+        "cost_complete": unpriced == 0, "turns": priced + unpriced, **({"price_basis": basis} if basis else {}),
     }
 
 
@@ -1300,7 +1299,7 @@ def analyse(traces: list[Trace], price: PriceFn, redact: Redactor,
             "sessions_seen": len(c.sessions),
             "tokens": {k: stats[k] for k in ("input_tokens", "cache_read_tokens", "output_tokens", "total_tokens")},
             "cost_usd": stats["cost_usd"],
-            "cost_complete": stats["cost_complete"],
+            "cost_complete": stats["cost_complete"], **{k: v for k, v in stats.items() if k == "price_basis"},
             "suggestion": _SUGGESTIONS[c.kind],
             "basis": BASIS,
         }

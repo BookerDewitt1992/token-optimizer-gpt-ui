@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dashboard_history, session_store_spool
+from . import _compat, consent_inherited, dashboard_history, session_store_spool
 
 def _settings_lock(user_initiated=None):
     """Bounded portable lease for settings.json writes.
@@ -3489,6 +3489,9 @@ def _config_lock():
         lease_path,
         deadline=_measure_facade.current_deadline(),
         acquire_timeout=0.075,
+        # Each caller merges its own change. Without this a released lease stayed reserved
+        # for 10 s, and an off switch from another process was dropped in that time.
+        reclaim_released=True,
     ) as acquired:
         yield acquired
 
@@ -3511,15 +3514,14 @@ def _write_config_flag(key, value):
     with _measure_facade._config_lock() as acquired:
         if not acquired:
             return
-        cfg = {}
-        if _measure_facade.CONFIG_PATH.exists():
-            try:
-                loaded = _measure_facade.json.loads(_measure_facade.CONFIG_PATH.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    cfg = loaded
-            except (_measure_facade.json.JSONDecodeError, OSError):
-                pass
-        cfg[key] = value
+        from . import config_cache
+        cfg, held = {}, config_cache.raw(_measure_facade.CONFIG_PATH)
+        try:
+            loaded = _measure_facade.json.loads(held.decode('utf-8'))
+            cfg = loaded if isinstance(loaded, dict) else {}
+        except (_measure_facade.json.JSONDecodeError, AttributeError):
+            pass
+        config_cache.put(cfg, key, value)
         tmp_path = None
         try:
             tmp_fd, tmp_path = _measure_facade.tempfile.mkstemp(
@@ -3530,8 +3532,9 @@ def _write_config_flag(key, value):
             with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                 _measure_facade.json.dump(cfg, f, indent=2)
                 f.write("\n")
+            if callable(value) and config_cache.raw(_measure_facade.CONFIG_PATH) != held:
+                return  # our lease expired and another writer saved
             _measure_facade.os.replace(tmp_path, str(_measure_facade.CONFIG_PATH))
-            from . import config_cache
             config_cache.clear()
             tmp_path = None
         except OSError:
@@ -3758,7 +3761,7 @@ def _show_v5_welcome():
     print("    3. Env var:    TOKEN_OPTIMIZER_<NAME>=0 in your shell")
     print()
     print("  Full docs: measure.py v5 info <feature>")
-    print("  All your data stays 100% local on your machine.")
+    print("  The data Token Optimizer collects stays on your machine.")
     print()
     print("DATA NOTICE")
     print("Token Optimizer stores the following data locally on your machine:")
@@ -3766,13 +3769,13 @@ def _show_v5_welcome():
     print("  - Checkpoint snapshots with truncated conversation context")
     print("  - Quality score cache")
     print("  - Tool output archives (auto-deleted after 24h)")
-    print("  - Per-session file read cache (auto-deleted after 48h)")
+    print("  - Per-session file read cache (expires after 48h; read-cache-clear removes expired ones)")
     print()
-    print("No data is transmitted externally. Zero network calls. Zero telemetry.")
+    print("No telemetry. Network use: keep-warm, when on, sends a paused session to its model provider; an open dashboard loads Google Fonts and a GitHub star count; installs and updates download from GitHub.")
     print("Run 'measure.py consent --show' to check consent status.")
     print("Run 'measure.py purge --confirm' to delete all Token Optimizer data.")
     print()
-    _measure_facade._write_config_flag("enterprise_consent_shown", True)
+    if _measure_facade._read_config_flag("enterprise_consent_shown", None) is not False and not consent_inherited.gate_says_off(): _measure_facade._write_config_flag("enterprise_consent_shown", True)  # a reset anywhere holds
 
 
 def _get_v5_feature_status():

@@ -106,8 +106,8 @@ def test_quality_dict_carries_score_grade_band():
     assert "score" in s["quality"]
     assert "grade" in s["quality"]
     assert "band" in s["quality"]
-    assert s["quality_score"] is not None
-    assert s["quality_grade"] is not None
+    assert s["quality_score"] is None
+    assert s["quality_grade"] == "?"
     assert s["quality_band"] is not None
 
 
@@ -146,3 +146,34 @@ def test_model_breakdown_uses_each_generation_and_preserves_unknown():
     assert s['model_usage_breakdown']['gemini-3.5-flash']['fresh_input'] == 100
     assert s['model_usage_breakdown']['gemini-3.6-flash']['cache_read'] == 40
     assert s['model_usage_breakdown']['Future model']['output'] == 50
+
+
+def test_normalize_preserves_tool_breakdown_errors_response_and_gaps():
+    s = normalize_session(
+        _raw(
+            response_tokens=20,
+            tool_call_count=4,
+            tool_calls_by_name={"read_file": 3, "run_command": 1, "total": 999},
+            tool_error_count=1,
+            step_gaps_seconds=[1.0, 2.0, 10.0, 20.0],
+        )
+    )
+    assert s is not None
+    assert s["response_tokens"] == 20
+    assert s["tool_calls"] == {"read_file": 3, "run_command": 1}
+    assert s["tool_error_count"] == 1
+    assert s["step_gaps_seconds"] == [1.0, 2.0, 10.0, 20.0]
+    assert s["avg_call_gap_seconds"] is None
+    assert s["max_call_gap_seconds"] is None
+    assert s["p95_call_gap_seconds"] is None
+
+
+def test_tool_calls_never_carry_a_total_key():
+    """PR #366 finding: _sum_tool_calls sums every key of tool_calls_json, so a
+    'total' entry would be counted as a tool named 'total' (and double-count)."""
+    s = normalize_session(_raw(tool_call_count=7))
+    assert s is not None
+    assert "total" not in s["tool_calls"]
+    s = normalize_session(_raw(tool_calls_by_name={"total": 3}))
+    assert s is not None
+    assert s["tool_calls"] == {}

@@ -76,7 +76,9 @@ def _earliest_session_day(facade):
         conn = facade._init_trends_db()
         try:
             facade.ensure_activity_view(conn)
-            row = conn.execute("SELECT MIN(date) FROM session_activity WHERE date >= '2000'").fetchone()
+            from .own_price_card import own_rows_sql
+            row = conn.execute("SELECT MIN(date) FROM session_activity WHERE date >= '2000' "
+                               + own_rows_sql(facade)).fetchone()
         finally:
             conn.close()
         return _day(row[0]) if row and row[0] else None
@@ -154,12 +156,12 @@ def _transformation_copy(cov):
     lead = "compared with your earliest tracked month%s." % where
     if state == "post_install":
         note = ("Token Optimizer was already running in that month (installed %s), so this is the "
-                "change since then. Your usage from before install is not on record, so the full "
-                "before-and-after gap cannot be measured and this figure understates it."
+                "change since then. Your usage from before install is not on record, so no "
+                "before-and-after-install gap can be measured."
                 % cov["install_date"])
     elif state == "partial":
         note = ("Token Optimizer was installed on %s, inside that month (%d of its %d days came "
-                "after install), so the true gap is larger and this figure understates it."
+                "after install), so part of the baseline is not from before install."
                 % (cov["install_date"], cov["post_install_days"], cov["window_days"]))
     else:
         note = ("The install date is not on record, so it is not known whether Token Optimizer "
@@ -190,7 +192,8 @@ def transformation(facade, baseline, weight_pool):
                 start = _iso(first)
                 end = _iso((first + timedelta(days=32)).replace(day=1) - timedelta(days=1))
                 state = _read_json(facade.SNAPSHOT_DIR / facade._PRETOOL_ANCHOR_FILE) or {}
-                if state.get("status") == "building":
+                own = getattr(facade, "detect_runtime", lambda: "claude")() in ("claude", "codex")
+                if own and state.get("status") == "building":
                     pending = "building"
             else:
                 anchor = "pinned_window"
@@ -208,10 +211,18 @@ def transformation(facade, baseline, weight_pool):
         cov.update(anchor=anchor, pending_anchor=pending,
                    mix_source="stated" if stated else ("measured" if baseline.get("model_shares") or share > 0 else "current_mix"))
         cov["lead"], cov["note"] = _transformation_copy(cov)
+        from . import own_price_card
+        used = [baseline] if baseline else []
+        if anchor == "calendar_month":
+            stored = _read_json(facade.SNAPSHOT_DIR / "workload_anchor.json")
+            used += [stored] if isinstance(stored, dict) and stored.get("month") == label else []
+        if any(own_price_card.owner(facade, state) == "unrecorded" for state in used):
+            cov["owner_note"] = own_price_card.OWNER_NOTE
+            cov["note"] = (cov["note"] + " " + cov["owner_note"]).strip()
         if cov["coverage"] in ("post_install", "partial"):
             # The tool ran in the baseline month, so the comparison is with that
             # month, never with a time before Token Optimizer.
-            unit = "request" if weight_pool else "session"
+            unit = _UNIT_WORDS.get(weight_pool.get("work_unit"), "request") if weight_pool else "session"
             span = _span(cov)
             cov["versus"] = "at your earliest month's cost per " + unit
             cov["versus_label"] = "At your earliest month's cost per " + unit
@@ -227,27 +238,37 @@ def transformation(facade, baseline, weight_pool):
         return None
 
 
-def weight_pool_caveat(anchor_label, provenance):
+_UNIT_WORDS = {"message": "message", "api_call": "API call"}
+
+
+def weight_pool_caveat(anchor_label, provenance, unit=None):
     """The method paragraph under a work-normalized transformation."""
     text = (
-        "Work-normalized counterfactual: every API call you dispatched this "
-        "period, priced at the baseline's cost per call ("
+        "Work-normalized comparison: every " + _UNIT_WORDS.get(unit, "unit of work") + " this period, priced at the baseline's cost per unit ("
         + str(anchor_label) + "), at ONE constant rate card both eras -- so only how much "
-        "context each call carries (and how often the cache serves it) moves "
+        "context each unit carries (and how often the cache serves it) moves "
         "the number; model-price and mix changes between eras are excluded and "
         "disclosed separately, not claimed. Sessions are not used as the unit "
         "because the lighter workflow itself splits the same work into more, "
         "smaller sessions, which would count capacity gained as money saved. "
-        "The delta includes every volume mechanism at once (context "
-        "compression, lean output, loop prevention, continuity handovers), so "
+        "The delta is a difference between two periods, not attributed to Token "
+        "Optimizer. Whatever it does is inside that difference, so "
         "the metered and estimated pools are not added on top -- they would "
         "double-count; the directly-metered floor still shows in its own card. "
-        "Delegated (subagent) work is excluded from this figure. The per-call delta "
+        "Delegated (subagent) spend is included. The per-unit delta "
         "cannot separate Token Optimizer's effect from your own behaviour "
         "drift -- the metered floor is the part we can prove action by action."
     )
     note = (provenance or {}).get("note")
     return text + (" " + note if note else "")
+
+
+def _own_baseline(facade):
+    """The frozen baseline when it belongs to the running runtime, None when there is
+    none to read, False when it is refused as another runtime's."""
+    from . import own_price_card
+    state = _read_json(facade.SNAPSHOT_DIR / "baseline_state.json")
+    return state if state is None or own_price_card.owner_ok(facade, state) else False
 
 
 def routing_baseline(facade):
@@ -265,7 +286,7 @@ def routing_baseline(facade):
     except Exception:
         pass
     try:
-        frozen = _read_json(facade.SNAPSHOT_DIR / "baseline_state.json") or {}
+        frozen = _own_baseline(facade) or {}
         shares = frozen.get("model_shares")
         if (frozen.get("activity_basis") == 1 and isinstance(shares, dict)
                 and any(isinstance(v, (int, float)) and v > 0 for v in shares.values())):
@@ -285,8 +306,11 @@ def _routing_window(facade, source):
         end = _day(snap.get("timestamp"))
         return (_iso(end - timedelta(days=ROUTING_HISTORY_DAYS)), _iso(end)) if end else (None, None)
     if source == "frozen_baseline":
-        window = (_read_json(facade.SNAPSHOT_DIR / "baseline_state.json") or {}).get("window") or {}
-        return window.get("start"), window.get("end")
+        frozen = _own_baseline(facade)
+        if frozen is not False:
+            window = (frozen or {}).get("window") or {}
+            return window.get("start"), window.get("end")
+        source = "history"  # refused: another runtime's window is never shown
     if source == "history":
         first = _day((facade._earliest_model_mix() or {}).get("first_date"))
         return (_iso(first), _iso(first + timedelta(days=ROUTING_HISTORY_DAYS))) if first else (None, None)
@@ -339,3 +363,50 @@ def routing(facade, result):
         return cov
     except Exception:
         return None
+
+
+def local_day(facade, value):
+    """YYYY-MM-DD of a window edge on the user's own calendar, the one activity
+    rows are dated by. Aware instants are converted; dates and naive local
+    times already are local."""
+    if hasattr(value, "strftime"):
+        when = value
+    else:
+        text = str(value)
+        if len(text) <= 10:
+            return text
+        when = facade.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return (when.astimezone() if when.tzinfo else when).strftime("%Y-%m-%d")
+
+
+def start_after_baseline(facade, label, cutoff):
+    """First day after the baseline when it reaches into the window opening at
+    `cutoff`, else None. `label` is YYYY-MM or ends with "(start to end)"."""
+    import calendar
+    import re
+    text = str(label or "")
+    month = re.fullmatch(r"(\d{4})-(\d{2})", text)
+    span = re.search(r"to (\d{4}-\d{2}-\d{2})\)$", text)
+    try:
+        if month:
+            year, mon = int(month.group(1)), int(month.group(2))
+            end = "%04d-%02d-%02d" % (year, mon, calendar.monthrange(year, mon)[1])
+        elif span:
+            end = span.group(1)
+        else:
+            return None
+        if local_day(facade, cutoff) > end:
+            return None
+        return (facade.datetime.fromisoformat(end) + facade.timedelta(days=1)).strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def clip_window(facade, window, first_day):
+    """`window` (aware datetimes) starting no earlier than local midnight of
+    `first_day`; None when nothing is left of it."""
+    if not first_day:
+        return window
+    start, end = window
+    start = max(start, facade.datetime.fromisoformat(first_day).astimezone())
+    return (start, end) if start < end else None

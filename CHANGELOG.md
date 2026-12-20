@@ -1,5 +1,61 @@
 # Changelog
 
+## [5.13.88] - 2026-12-17
+
+- **A desktop band that fits any window.** The Claude Desktop band was redesigned: gauges and buttons rearrange to the window width, the 5-hour and weekly limits show again and survive a restart, Keep warm is a visible button, and explanations open on click, one at a time (#391, thanks @freyandere). Nothing is clipped at normal widths any more, and the savings line shortens itself instead of cutting off "Dashboard". The size button is gone, so `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` no longer changes the desktop band.
+- **Your first prompt never times out on a huge session.** The prompt hook now stops its quality scan in time instead of running into Claude Code's 20-second limit on very large transcripts (#378, thanks @WingedGuardian for the measurements). When more than 48 MB of transcript has been added since the last score, the prompt hook leaves the score as it is and a later tool call or the next session start updates it; `TOKEN_OPTIMIZER_UPS_SCAN_MAX_BYTES` changes the limit.
+- **Hermes shows real costs and live skill use.** Hermes sessions now store their cost, so the dashboard and before/after savings stop reading $0 (#379, thanks @kangmaolin1953-eng), and Usage Trends counts skills loaded in sessions that are still open (#386).
+- **OpenClaw compression works again.** In-session compression matches OpenClaw's own tool names, and the session scan reads OpenClaw's new SQLite storage (#384).
+- **Clearer advice and checks.** The routing block now names Claude Code's effort control, not a "thinking budget" (#381), and the Hermes doctor on Windows recognises a correctly recorded home folder (#372).
+
+## [5.13.87] - 2026-12-02
+
+- **Pilot reports show your weekly limit gain from day one.** Newer installs now see how many extra hours of work fit in every weekly limit, the same figure as the dashboard card, instead of "not measured yet".
+- **Quality score after the first reply.** In a new Claude Code session the status line shows the quality score after your first message instead of the second (#377).
+
+## [5.13.86] - 2026-12-02
+
+- **See how much longer your weekly limit lasts.** A new dashboard card turns everything Token Optimizer saved since install into extra hours of work in every weekly limit, with your week now next to the same week without it.
+- **Come back to a warm session.** In Claude Code, keep-warm now runs on its own after one notice. Subscriptions pay no dollars for it; on API billing a $3 daily budget, checked before every ping, keeps it small. Off any time: `measure.py keepwarm-decide set off`.
+- **One command shows what to change and what it saves.** `/token-optimizer:next` lists each safe change once, the status line shows when your prompt cache expires (#371), and the savings chip can be switched off (#370).
+- **Savings that hold their value.** Counted savings keep the price of their own day, so a later price change doesn't move them, and each tool counts only its own sessions.
+- **More tools, safer paths.** Hermes Desktop bar (experimental, opt-in; #352, thanks @giacbiologicbomb), Hermes hook checks (#372, #374), Antigravity restore (#366, thanks @diogojandiroba1) and no console flash when the dashboard scans on Windows (#354, thanks @luysfernnando). Secret-looking paths stay hidden.
+
+## [5.13.85] - 2026-11-29
+
+- **Capacity gain, front and center.** The top savings card now shows how much more work the same budget covers, as a big number right under your savings.
+
+## [5.13.84] - 2026-11-29
+
+- **Capacity gain on your dashboard.** The Saved since install card now shows how much more work the same budget covers.
+- **One command for your pilot numbers.** `/token-optimizer:pilot-report` shows capacity gain, savings since install and the last 7 days.
+- **The dashboard stays fresh on busy machines.** Automatic rebuilds now finish even when they take longer than 20 seconds.
+
+## [5.13.83] - 2026-11-29
+
+- **Hover cards read clearly in every desktop theme.** The card now takes the app's own colours, so its words show up in light and dark mode (#367, thanks @gamerpaddy).
+- **No more stray popup over Clawd.** Pointing at the status bar no longer pops up a second Clawd.
+
+## [5.13.82] - 2026-11-29
+
+- **Fair before-and-after savings on every runtime.** Both sides of the comparison are priced on today's prices for the same model family, so a model upgrade or a vendor price cut never counts as a saving or a loss. Codex and Gemini generations compare like for like.
+- **Quality averages count real scores only.** Sessions a runtime couldn't score are stored as unknown instead of a perfect 100, so Codex, Antigravity and every other runtime report the quality you actually had (#360).
+- **Pilot report numbers line up.** Routing savings use matching windows, capacity reads on a 30-day footing, and checkpoint restores that earned no credit no longer count as credit.
+- **Edits go through after a smart re-read.** When Token Optimizer sends only the changed lines of a file, the next full read now reaches Claude Code, so Edit is never refused, and your savings count only what was really saved (#362).
+- **Codex and Antigravity, tidier.** Codex shows the right version and logs every Stop checkpoint (#357, #358), and Antigravity on Windows no longer registers a shell hook that never ran there (#351).
+- **The desktop status bar fits any window.** In a narrow window whole marks and the savings chip move down a line instead of splitting "5 hours" or running off the edge (#356). Hover cards read clearly in dark mode, `TOKEN_OPTIMIZER_STATUS_BAR_CARDS=0` turns them off (#367), and the savings chip looks right in dark mode too (#355, thanks @HomardetFred).
+
+## [5.13.81] - 2026-11-25
+
+- **Antigravity shell commands work again.** Token Optimizer's hook no longer blocks `run_command` in Antigravity, on every platform and permission mode (#350).
+- **Antigravity doctor catches it.** `antigravity-doctor` now fails a hook reply Antigravity would treat as a block, instead of passing it.
+- **Faster dashboard builds.** Rebuilding the dashboard skips transcripts that can't change this week's numbers and reads each one only once per build. Big histories rebuild much faster, with identical results.
+
+## [5.13.80] - 2026-11-24
+
+- **Dashboard stays light on big histories.** Rebuilding the dashboard no longer loads your whole transcript history into memory. On a 17 GB history it now peaks near 0.6 GB instead of running past 11 GB and filling swap.
+- **Background rebuild pauses reliably on Windows.** After a rebuild hits its limit, it now always waits before trying again.
+
 ## [5.13.79] - 2026-11-24
 
 - **No more runaway dashboard rebuilds.** The background rebuild after an update now runs at low priority, stops itself after 10 minutes or 1.5 GB of memory, and waits a day before trying again. Big histories no longer push your Mac into swap.

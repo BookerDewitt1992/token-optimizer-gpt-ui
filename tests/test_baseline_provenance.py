@@ -135,14 +135,14 @@ def test_no_older_transcripts_never_claims_a_before(tmp_path):
     assert prov["coverage"] == "post_install"
     assert "before you installed" not in prov["lead"] + prov["note"]
     assert "earliest tracked month (2026-01-06 to 2026-02-05)" in prov["lead"]
-    assert "already running" in prov["note"] and "understates" in prov["note"]
+    assert "already running" in prov["note"] and "no before-and-after-install gap can be measured" in prov["note"]  # owner rule 2026-12-01: the before/after difference is never credited to TO
     assert "2026-01-05" in prov["note"]
 
 
 def test_install_inside_the_window_is_disclosed_with_its_size(tmp_path):
     _snapshot(tmp_path, "2026-01-20")
     note = bp.transformation(Facade(tmp_path), BASELINE, PINNED)["note"]
-    assert "17 of its 31 days" in note and "understates" in note
+    assert "17 of its 31 days" in note and "not from before install" in note and "true gap" not in note  # owner rule 2026-12-01: the before/after difference is never credited to TO
 
 
 def test_unknown_install_date_is_said_plainly(tmp_path):
@@ -181,7 +181,7 @@ def test_method_paragraph_carries_the_note_instead_of_a_fixed_claim(tmp_path):
     assert "Token Optimizer was" not in before
     _snapshot(tmp_path, "2026-01-05")
     after = bp.weight_pool_caveat("label", bp.transformation(Facade(tmp_path), BASELINE, PINNED))
-    assert after.endswith("this figure understates it.")
+    assert after.endswith("no before-and-after-install gap can be measured.")  # owner rule 2026-12-01: the before/after difference is never credited to TO
 
 
 # ---------------------------------------------------------- routing baseline
@@ -213,6 +213,89 @@ def test_routing_snapshot_first_then_history_then_nothing(tmp_path):
     assert bp.routing_baseline(Facade(tmp_path, early))[1] == "snapshot"
 
 
+class Owned(Facade):
+    """A facade that says which runtime it runs in and can read its ledger."""
+    json, sqlite3 = json, sqlite3
+
+    def __init__(self, root, runtime, early=None):
+        super().__init__(root, early)
+        self.detect_runtime = lambda: runtime
+
+
+EARLY = {"shares": {"opus": 0.6, "sonnet": 0.4}, "first_date": "2026-06-01"}
+OTHER = {"claude": "codex", "codex": "claude", "hermes": "claude"}
+
+
+def _frozen(root, **stamp):
+    (Path(root) / "baseline_state.json").write_text(json.dumps(dict({
+        "activity_basis": 1, "model_shares": {"opus": 0.84, "sonnet": 0.16},
+        "opus_share_source": "robust_earliest",
+        "window": {"start": "2026-01-06", "end": "2026-02-05"}}, **stamp)))
+
+
+def _ledger(root, *paths):
+    conn = sqlite3.connect(str(Path(root) / "trends.db"))
+    conn.execute("CREATE TABLE session_log (jsonl_path TEXT)")
+    conn.executemany("INSERT INTO session_log VALUES (?)", [(p,) for p in paths])
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("runtime", sorted(OTHER))
+def test_routing_never_reads_another_runtimes_shares_or_window(tmp_path, runtime):
+    _frozen(tmp_path, runtime=OTHER[runtime])
+    f = Owned(tmp_path, runtime, EARLY)
+    assert bp.routing_baseline(f) == (EARLY["shares"], "history", False, EARLY)
+    # ROUTING_HISTORY_DAYS is 14: 2026-06-01 + 14 days = 2026-06-15.
+    assert bp._routing_window(f, "frozen_baseline") == ("2026-06-01", "2026-06-15")
+
+
+@pytest.mark.parametrize("runtime", sorted(OTHER))
+def test_a_refused_baseline_with_no_history_yields_nothing(tmp_path, runtime):
+    _frozen(tmp_path, runtime=OTHER[runtime])
+    f = Owned(tmp_path, runtime)
+    assert bp.routing_baseline(f) == (None, None, False, None)
+    assert bp._routing_window(f, "frozen_baseline") == (None, None)
+
+
+@pytest.mark.parametrize("runtime", sorted(OTHER))
+def test_a_refused_window_never_reaches_the_page(tmp_path, runtime):
+    _frozen(tmp_path, runtime=OTHER[runtime])
+    prov = bp.routing(Owned(tmp_path, runtime, EARLY),
+                      {"baseline_source": "frozen_baseline", "baseline_opus_share": 0.6})
+    assert "2026-01-06" not in json.dumps(prov) and "2026-02-05" not in json.dumps(prov)
+    assert "2026-06-01 to 2026-06-15" in prov["lead"]
+
+
+def test_an_unstamped_baseline_beside_another_runtimes_rows_is_refused(tmp_path):
+    _frozen(tmp_path)
+    _ledger(tmp_path, "/home/u/.claude/projects/p/s.jsonl")
+    f = Owned(tmp_path, "hermes", EARLY)
+    assert bp.routing_baseline(f)[1] == "history"
+    assert bp._routing_window(f, "frozen_baseline") == ("2026-06-01", "2026-06-15")
+
+
+@pytest.mark.parametrize("runtime, stamp, rows", [
+    ("claude", {"runtime": "claude"}, ()),
+    ("codex", {"runtime": "codex"}, ()),
+    ("hermes", {"runtime": "hermes"}, ("/home/u/.claude/projects/p/s.jsonl",)),
+    ("claude", {}, ()),
+    ("codex", {}, ()),
+    ("hermes", {}, ("hermes:session-1",)),
+])
+def test_routing_still_reads_this_runtimes_own_baseline(tmp_path, runtime, stamp, rows):
+    _frozen(tmp_path, **stamp)
+    _ledger(tmp_path, *rows)
+    f = Owned(tmp_path, runtime, EARLY)
+    assert bp.routing_baseline(f) == ({"opus": 0.84, "sonnet": 0.16}, "frozen_baseline", False, None)
+    assert bp._routing_window(f, "frozen_baseline") == ("2026-01-06", "2026-02-05")
+
+
+def test_a_missing_baseline_file_still_has_no_window(tmp_path):
+    f = Owned(tmp_path, "claude", EARLY)
+    assert bp._routing_window(f, "frozen_baseline") == (None, None)
+
+
 def test_routing_history_after_install_is_not_called_the_install_mix(tmp_path):
     _snapshot(tmp_path, "2026-01-05")
     early = {"shares": {"opus": 0.6}, "first_date": "2026-06-01"}
@@ -241,6 +324,7 @@ def test_routing_stated_and_absent(tmp_path):
 def measure(monkeypatch):
     tmp = tempfile.mkdtemp(prefix="to-provenance-test-")
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", tmp)
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # the fixture rows are Claude's
     sys.modules.pop("measure", None)
     mod = importlib.import_module("measure")
     monkeypatch.setattr(mod, "_subagent_pool_savings", lambda **kw: {
@@ -258,7 +342,7 @@ def test_transformation_payload_discloses_a_post_install_baseline(measure):
     result = mod._estimate_before_after_savings(days=30)
     prov = result["baseline_provenance"]
     assert prov["coverage"] == "post_install" and prov["install_date"] == "2026-03-03"
-    assert prov["mix_source"] == "stated" and "understates" in prov["note"]
+    assert prov["mix_source"] == "stated" and "no before-and-after-install gap can be measured" in prov["note"]  # see owner rule above
     assert mod._install_date() == "2026-03-03"
 
 
@@ -314,7 +398,7 @@ def test_card_does_not_say_before_you_installed_for_a_post_install_baseline(tmp_
     assert "before you installed" not in html
     assert "your earliest tracked month (Jan 6 to Feb 5)" in html
     above, fold = html.split("How this is calculated")
-    assert "already running" in fold and "understates" in fold
+    assert "already running" in fold and "not attributed to Token Optimizer" in html  # owner rule 2026-12-01: the before/after difference is never credited to TO
     assert "already running" not in above  # the lead is true; the caveat lives in the fold
     assert "measured in your earliest tracked month" in html
 

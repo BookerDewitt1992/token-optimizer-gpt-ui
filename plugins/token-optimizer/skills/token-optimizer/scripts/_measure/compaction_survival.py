@@ -104,7 +104,8 @@ def history(projects_dir, floor_mtime=None, cache_path=None):
             changed = True
         files[key] = entry
         items.extend(tuple(item) for item in entry.get("items") or [])
-    if cache_path and (changed or set(files) != set(cached)):
+    # Files outside this window stay cached, so only a newly read file changes it.
+    if cache_path and changed:
         merged = dict(cached)
         merged.update(files)
         _save_cache(cache_path, merged)
@@ -141,7 +142,10 @@ def for_event(compactions, event_utc, avoided):
 
 def user_history(m, earliest_event_utc):
     """Cached compaction history for the user's Claude Code projects dir."""
+    from . import counted_foreign
     try:
+        if counted_foreign.applies(m):
+            return []
         projects = Path(m.CLAUDE_DIR) / "projects"
     except (AttributeError, TypeError):
         return []

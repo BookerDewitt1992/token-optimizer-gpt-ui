@@ -15,7 +15,7 @@ section 1 are enforced by tests; a rule without a test is a wish.
 | # | Rule | Enforced by |
 |---|---|---|
 | R1 | **One action headline.** The monthly total is logged actions, write-class premium, repeat reads and eligible estimates. Routing is separate. | `test_action_savings_components.py` |
-| R2 | **Parts add up to the total, to the cent.** Round once (largest remainder), never each part on its own. | `test_savings_display_cents.py` |
+| R2 | **Parts add up to the total, to the cent.** Round once (largest remainder), never each part on its own. The dashboard's 30-day hover card (whole dollars) and both folds (cents) do the same. | `test_savings_display_cents.py`, `test_savings_tab_small_bugs.py` |
 | R3 | **What-ifs stay outside.** "Could save" items, cache drops and the routing what-if are never in the headline. | `test_action_savings_components.py`, `test_opportunity_routing_split.py` |
 | R4 | **Since install separates evidence.** Show measured and estimated action savings separately, with stated-baseline routing in its own estimated band. | `test_since_install_all_in.py` |
 | R5 | **Longer never means smaller.** For non-negative parts, a longer window is at least the shorter one, and since install is at least the last 30 days. | `test_savings_invariants.py` |
@@ -23,11 +23,11 @@ section 1 are enforced by tests; a rule without a test is a wish.
 | R7 | **Only real work counts.** Synthetic fixtures, screenshots priced as text, and twin rows are excluded. Benchmark sessions with transcript-proven API usage count. | `test_counted_views.py`, `test_transcript_backfill.py` |
 | R8 | **A debit mirrors its credit.** If a credit is left out (screenshot archive), its reversal (re-expanding that screenshot) is left out too. | `test_counted_views.py` |
 | R9 | **Price by token class and exact model.** Fresh input, cache read, 5-minute cache write, 1-hour cache write and output each have their own rate, for the model generation that ran. | `test_counted_pricing_integrity.py` |
-| R10 | **Unknown is $0 and said out loud.** A model or class with no known price is never given a guessed price. Its tokens are listed as unpriced. | `test_counted_pricing_integrity.py` |
+| R10 | **Unknown is $0 and said out loud.** A model or class with no known price is never given a guessed price. Its tokens are listed as unpriced and still count, once, in the tokens kept out of context. | `test_counted_pricing_integrity.py` |
 | R11 | **Estimates follow the window's model mix.** Estimated parts are priced at the usage-weighted input rate of the window, not the model of the latest session. | `test_since_install_all_in.py` |
 | R12 | **A vendor price cut is not routing.** Routing compares on one reference card per model family; the generation price gap is shown separately. | `test_routing_class_pricing.py`, `test_opportunity_routing_split.py` |
 | R13 | **Upgrades re-measure all history once, then say so.** Until it finishes, affected figures carry "so far" and a sessions-left count. | `test_upgrade_drain_and_remeasure.py` |
-| R14 | **History is never deleted.** Ledger rows stay; views decide what counts. | `test_counted_pricing_integrity.py`, `test_counted_cumulative.py` |
+| R14 | **History is never deleted.** Ledger rows stay; views decide what counts. `collect --rebuild` re-derives sessions, keeps recorded savings, and for transcript runtimes does nothing when no transcript is found. | `test_counted_pricing_integrity.py`, `test_counted_cumulative.py`, `test_rebuild_keeps_savings.py` |
 | R15 | **This document lists every part.** Every headline part and estimate key in the code is named below. | `test_savings_invariants.py` |
 | R16 | **The counted total never falls without a named correction.** | `test_counted_closes.py` |
 
@@ -46,6 +46,32 @@ section 1 are enforced by tests; a rule without a test is a wish.
 - **One-shot removals** (a tool result archived, a command output compressed) are priced
   at the billed class the next call shows. When no billed class is on record, they use
   the input rate as a stated minimum.
+- **Dated price steps.** When a provider lists a new price from a date, past usage and
+  past savings are read at the card of the day they happened, so a later price change
+  never moves them. With no usable day the cheaper card applies and the price basis says
+  so. "Cheaper" is judged on the request's own token mix: the card on which that
+  request's input, output and cache tokens cost least, not the card with the lower input
+  rate. Where only a card is returned and no mix is known, every rate on it, and every gap
+  between two prompt-token rates (fresh input over cache read, say), is at most what it is
+  on each of the model's cards, so no saving priced on it can come out larger than under
+  any of them. A stamp's day is read by one grammar in Python (3.9 onward) and in
+  TypeScript: `YYYY-MM-DD`, then optionally a `T`, `t` or space time `HH[:MM[:SS[.fraction]]]`
+  with an offset `Z`, `z`, `+HH:MM` or `+HHMM`; a stamp with no offset is UTC, and an
+  impossible date or time (`2026-02-30`, `24:00`) names no day. Days are not one clock: Python savings read the local day of the stored
+  time, per-request spend the UTC day, OpenClaw, OpenCode and the price step read UTC, so an event
+  near midnight can land on either side of a step. A session known only by its first and
+  last time (Antigravity, a Hermes total without its own cost) takes its card when both
+  fall on one, else the cheaper card with the range stated. A missing or impossible first or last
+  time stays unknown: the span then reaches back past every step, or forward to today, and takes
+  one card only when all of it falls on one. A refresh that would change a
+  current card without keeping the old one as a dated step goes to human review. So does
+  any other new dated step: one dated today (UTC) or earlier, one before a shipped step,
+  or one added while the current card stays as it was. Each could move recorded usage to
+  another card. Forward-looking figures use the
+  current card. Window comparisons price both sides on one card. Keep-warm does not use
+  the day it happened: an estimated ping cost and a warm return's value are read at the card in
+  force when the row is written, and the stored figure is kept. A ping's reported cost is used when
+  there is one. A ping row without a cost is priced at the card in force when it is read.
 
 ---
 
@@ -54,7 +80,8 @@ section 1 are enforced by tests; a rule without a test is a wish.
 Built by `_action_savings_components` for a window of N days (30 by default). Shown in
 the CLI and dashboard under `Last 30 days` for the default window. The dashboard
 shows its period routing estimate in the fold and includes it in the displayed
-period amount. The legacy status headline uses the action total.
+period amount. The legacy 30-day status headline is the action total plus realized
+routing, when routing is positive.
 
 ### 3.1 Logged actions (measured)
 
@@ -64,7 +91,8 @@ read-only pipelines via `pipe_compress`, proven unchanged Bash file re-reads via
 `bash_reread_unchanged`, and opt-in large Bash output compression via
 `large_output_policy` (`TOKEN_OPTIMIZER_LARGE_OUTPUT=1`, default off)), archived tool results that stayed collapsed (`tool_archive`), lossless built-in tool compression (`builtin_grep`, `builtin_glob`),
 structure maps, big non-code read previews (`big_read_preview`), quality nudges,
-cross-turn dedup (`crossturn_dedup`).
+cross-turn dedup (`crossturn_dedup`, removed in November 2026: past
+rows still count, no new ones are written).
 Dedicated measured command-output features in `compression_events` include
 `cmd_git_diff_stat`, `cmd_git_ls`, `cmd_gh_log`, `cmd_gh_list`, `cmd_terraform`,
 `cmd_kubectl_describe`, `cmd_pkg_install`, and `cmd_mypy`.
@@ -117,6 +145,11 @@ What moving work off premium models saved, compared with your own mix before ins
   unsplit token count, including when routing is unavailable.
 - **Pending:** while sessions in the window still need re-measuring, routing shows
   "pending" and is not added (R13).
+- **Windows:** each window is one signed sum (starting-mix cost minus actual cost), floored
+  at zero only when shown. A shorter window can show more than a longer one when the older
+  days ran costlier models than the starting mix. The pilot report and the Savings fold
+  then name that cost (`window_note`), or say why the two windows cannot be subtracted.
+  The note changes no figure.
 
 ### 3.3 Repeat reads avoided (modeled)
 
@@ -131,6 +164,8 @@ Removed context that the next calls would otherwise have re-read from cache.
 - Attribution is by removal date: a removal on day D counts in D's window even if the
   re-reads it avoided happened later.
 - The first call's removal is already in logged actions and is not added again.
+- The dashboard labels this row modeled, with its own subtotal beside measured logged
+  actions. The full amount stays in every total.
 - The counted card (`counted_cumulative`) only follows removal classes whose
   magnitude was metered (`_COUNTED_SE_EVENT_TYPES`). Counterfactual classes are
   deliberately excluded so an inferred size never compounds into repeat-read
@@ -161,7 +196,7 @@ Each key below is one line in the report. All are priced at the window's input-r
 | `uncaptured_runtime` | Compression inside sub-agent runs that is never logged as an event |
 | `behavioral_estimate` | One more loop span avoided per caught loop |
 | `mcp_cap_estimated` | Unsupported flat cap estimate, excluded from totals. |
-| `handover_rerun` | Re-work avoided by a continuity handover, from your own session cohorts |
+| `handover_rerun` | Re-work avoided by a continuity handover, from your own session cohorts. Restored and other sessions are compared within the same month (months with at least 3 of each); the signed month gaps are pooled by restored sessions and only the total is floored at zero. Weak evidence: when sessions are resampled, the 90-day estimate's interval contains zero, and a label shuffle within months cannot tell the 30- or 90-day figure from chance. It stays an estimate, and restored sessions can differ in kind from the rest |
 | `contamination_exit` | Sessions that heeded a fresh-session nudge, from your own cohorts |
 | `verbosity_steer` | Output shortened by a concise-output nudge, before an observed measurement exists |
 | `verbosity_output_estimated` | Nudged replies against matched replies in sessions TO ran in but never nudged (same position, reply count, running mean, context size), plus the later rereads of that difference until compaction. Signed; credits only a positive net, else $0 with the per-nudge figure and its 95% interval shown. Recomputed at most daily by a user-run or detached collect, never on the hook path. The booked `verbosity_steer_measured` rows are kept for reference and never credited |
@@ -216,6 +251,17 @@ The headline reads the latest one. Rises apply on refresh. Lower readings are
 held during a recheck and can replace the stored balance through a named
 correction. Plan-window figures still use their own reset boundaries.
 
+**Weekly limit card.** The dashboard turns that same since-install total into how much longer a
+weekly limit lasts. Extra work that fits in the same limit = saved since install ÷ what the same
+period cost (`since_install.spend_usd`, priced on today's reference card). A 7-day week that ran
+out at hour 168 runs 168 × that share longer: for example $800 saved on $10,000 of spend is +8%
+more work, about +13 hours a week. When a weekly limit reading exists, two bars show the week now
+and the same week without Token Optimizer (used share × (1 + extra work)). Label: estimate.
+Providers meter limits in their own units, so dollars at one fixed price card stand in for that
+meter. Without both figures the card is left out and the older limits card shows.
+While the card shows, the short-window capacity line ("+N% more work, last 7 days") is hidden,
+so the page carries one capacity figure, the since-install one.
+
 ---
 
 ## 5. Outside the headline
@@ -225,9 +271,12 @@ correction. Plan-window figures still use their own reset boundaries.
 | Could save | Full-file writes that could be edits, stale re-reads | Opportunity, never added |
 | Cache drops | Sessions idle past the cache window that re-wrote the prefix | Opportunity, never added |
 | Routing what-if | If about 20% of Opus work ran on the current Sonnet: fresh input and output only (`_ROUTABLE_OPUS_FRACTION`) | Assumption, never added |
-| Your transformation | Cost per unit of work now vs the old way. Its removed-token and estimated-volume add-backs reprice at section 3.2's standardized baseline-to-actual ratio (`_routing_mix_reprice_ratio`), the same factor the Savings surfaces publish, computed over the same window (days or since-reset) as the dollars it multiplies; pending or unavailable routing reprices neutrally and the card discloses the neutral basis (`compression_reprice_basis`). Within ±5% it reads "no measurable change" (`_TRANSFORMATION_FLAT_BAND`) | Cross-check, never the headline |
+| Your transformation | Cost per unit of work now vs the old way. Both arms are priced at the same current reference card per model family (`like_for_like`), so generation/vendor price drift cannot count while real family routing still can. Its removed-token and estimated-volume add-backs reprice at section 3.2's standardized baseline-to-actual ratio (`_routing_mix_reprice_ratio`), the same factor the Savings surfaces publish, computed over the same window (days or since-reset) as the dollars it multiplies; pending or unavailable routing reprices neutrally and the card discloses the neutral basis (`compression_reprice_basis`). Within ±5% it reads "no measurable change" (`_TRANSFORMATION_FLAT_BAND`) | Cross-check, never the headline |
 | Token card | Metered tokens plus five estimate pools (MCP caps, hints, verbosity, lean resumes, checkpoint restores). Repeat reads and routing are not in it | Its own scope, labelled |
+| Cost-per-message trend | Indexed monthly cost per message on the same current per-model-family reference card as Your transformation. Its message denominator is the trend's own, while the transformation headline is per message (nothing is headlined when either messages or API calls lack coverage) and charges delegated spend to parent messages, so the two can move differently; the before/after payload carries `cost_per_message_comparison` with that explanation. Never attributed to Token Optimizer | Its own scope, labelled |
 | Plan card | Extra work per token: saved context times the model-mix factor, against your live rate-limit windows. The model-mix factor is section 3.2's standardized baseline cost divided by its standardized actual cost (`_runway_routing_lever`): same baseline, reference cards, class weights and exclusions. Above 1 the mix got lighter, below 1 heavier. While routing is pending or unavailable the card says so and leaves it out of the factor. Hidden below a 2% change. The mix-coverage line names the window the snapshot computed over (`routing_window_days`) | Its own scope, labelled |
+
+Transformation subagent accounting: parent activity rows use the combined parent+delegated usage and call maps, so nested delegated work is already inside the work-normalized pool. Standalone sidechain rows are admitted only when the request-claiming usage parser proves their stored usage is disjoint from parent claims. Any Token-Optimizer-caused reduction is therefore counted exactly once. The raw sidechain scan overlaps both mechanisms, so its delta is a drill-down diagnostic and is never added again. A pinned baseline built before per-model evidence existed borrows detailed model classes from the retained ledger when possible; transcript rebuild is the aged-out-window fallback.
 
 ---
 
@@ -285,8 +334,91 @@ correction. Plan-window figures still use their own reset boundaries.
   and object values; invalid buckets and multi-day sessions keep unknown.
   Work-unit figures (`_price_parent_window`, the structural compounding formula)
   disclose `api_calls_unknown` sessions, and the api_call work unit is only used
-  when both eras have complete call evidence — otherwise the unit falls back to
-  messages rather than pricing a lower bound as measured.
+  when both eras have complete call evidence ; a lower bound is never priced as measured.
+- The headline unit is **messages** when both eras recorded them (at least one per session,
+  at most 5% of tokens on message-less days: `messages_complete`), else API calls, and
+  then nothing is headlined, because there is no second covered unit to check it against.
+  When a figure is shown, the API-call figure is shown next to it; on the capacity cards and in pilot-report the output-token one is
+  shown when it differs by more than 10% or in sign. The weekly figure and the CLI list every unit
+  (`other_units`); the card for units that disagree states each once, in its sentence or in the list. Messages are counted
+  for work billed there: a row-day with no usage adds no messages, calls or sessions, in both
+  periods. Most such rows are resume, fork or teleport copies of requests another transcript
+  already counted, but a real prompt with no billed reply, a failed billing parse or a model that
+  reports zero tokens looks the same. Error directions: a real message dropped from the current
+  period lowers the figure, one dropped from the baseline raises it; a copy left in the current
+  period raises it, one left in the baseline lowers it. The rule was adopted after its effect on one
+  real ledger had been seen (it lowered that headline); a tuned cap on messages per call was
+  rejected. Most of the messages it drops are matched by request claims, the ledger's own dedup
+  (that is not independent proof of their dollars); the rest are unmatched and may be real prompts.
+  Replies copied onto a billed day leave the count when that transcript is collected. Rows stored
+  before that rule carry no `messages_version` stamp. The rule only drops a reply another session
+  also claims, so on the first collect after upgrade a row that shares no request with any other
+  session (no resume, fork or teleport copy, read from the stored request claims) is stamped at once,
+  transcript or not: its count already follows the rule. A row that shares one is re-parsed a few at
+  a time, within collect's per-pass caps (150 transcripts) and newest transcript first, so the rows
+  of the current 30-day window go before older ones; a collect pass never does one full rescan. 150 is the most a collect pass
+  re-parses, not a promise, and the detached upgrade worker has no such cap (it can re-parse every
+  stale transcript in one pass): at that rate 1,500 sessions take 10 passes and 6,000 take 40, and a full
+  time limit, a large transcript or a busy database makes it more. The two sides
+  treat a row still waiting differently. In the current period its messages count as missing (its
+  tokens as message-less): a replayed reply there makes today look cheaper per message and would
+  raise the saving. That holds for good when its transcript is gone, until the row ages out of the
+  30-day window, so no ledger stays dark for longer than that. In the baseline its stored count
+  stands, transcript or not: extra messages there make the past look cheaper per message, so they
+  can only understate the saving (`test_message_count_direction.py` works it by hand). An upgrade
+  and a fresh install then reach the same counts,
+  and copied user prompts on billed days carry no request id, so they stay in both periods.
+  If the session that holds a copied request's claim is deleted (retention is off by default), both
+  copies stay out until the remaining one is collected again: its dollars and messages leave together. A pinned baseline counts only messages on billed days in its window, after
+  request dedup: the same rule as the current period. A session with no dated messages counts its
+  whole total only when its billed requests fall on one day; a multiday one counts as missing. A
+  baseline frozen under an earlier counting rule (`messages_basis` below 3) is re-counted from the
+  ledger while it still holds that window, never when that would leave a complete baseline with
+  too few messages to lead; otherwise the larger count stays and can only understate the saving.
+- API calls count every billed request once, delegated (subagent) ones included, in the baseline
+  and in the weekly figure alike; messages stay the parent's own.
+- The baseline and the current window never share a day: when the baseline reaches into the
+  window, the current arm starts the day after it (`compared_from`), also for the weekly figure.
+- A stored baseline is read only by the runtime whose stamp it carries. Versions before 5.13.86
+  wrote no stamp and the rows behind a baseline age out, so one with no stamp is refused only when
+  the ledger proves it counted another runtime's rows: its window holds such rows, this runtime's
+  own sessions there are fewer than it counted, and all rows together reach that number (or the
+  ledger holds such rows and has no dates to place them by). A refused baseline is recomputed from
+  this runtime's rows, or shown as unavailable. Every other one is shown, and the fold says "from
+  an older version, owner not recorded" unless this runtime's own rows reproduce its figures
+  within 2% or it lies in Claude Code's or Codex's own home with nothing against it. Rows that
+  give under half or over twice an install baseline's tokens are a reason for the label, not for
+  a refusal: a backfill or a recount does that to an honest baseline too.
+- The same-budget capacity (1/(1-s)) divides the window's itemized saving by that same window's
+  pooled spend, both as recorded: a 7-day window is never scaled to 30 days. When `compared_from`
+  shortens the spend to fewer days, the saving is not dated to those days, so the figure is not shown.
+- A before/after difference is a description of two periods. It is not attributed to Token
+  Optimizer; what it itemizes is its own smaller figure (measured, estimated and routing).
+- **A before/after figure is shown only when its two units of work agree** (messages and API calls):
+  both units have complete coverage (messages complete in both periods, dated call evidence for
+  every session), both deltas are finite, they have the same sign, and they are no more than 10% of
+  the larger one apart. Only then is any direction, saving or regression, or any percentage shown,
+  on the dashboard, in the CLI, in the weekly figure or in pilot-report. Otherwise nothing is
+  headlined: `methods_disagree` when both units are covered but do not agree, and
+  `insufficient_coverage` when only one unit (or no work-unit pool at all, the legacy per-session
+  path) is covered. The card says it cannot tell yet, gives the available cost changes in words
+  and lists only the other units, the weekly figure falls back to counted savings, and no color or amount stands in for it on the
+  dashboard. The CLI names the available dollar figures and says none is headlined. Counted
+  savings stay in front in every case. When the figure shows, it is neutral in color and says
+  "range not measured", because no confidence range is computed. Units other than the headline's
+  are one sentence per card. Order: a flat result (both units within a small band of spend) is
+  reported first, then the agreement rule, then no net saving; so units pointing in opposite
+  directions read as a disagreement, never as a regression. The weekly result carries its own
+  compared interval (`compared_start`, `compared_end`) beside the subscription week (`start`,
+  `end`, `resets_at`).
+  History: `62944086` (Oct 30) introduced the rule for every unit. `fe47122c` (Nov 29) made messages
+  the leading unit and exempted them from it, so the card would show again; its message gives no
+  measurement reason for the exemption, and its tests were changed to expect a headline the rule
+  would have withheld. The exemption is removed and those expectations are back (Dec 1). Also on
+  Dec 1, a missing or incompletely covered second unit stopped counting as agreement, and
+  disagreement is decided before no net saving (both previously documented exceptions). Messages
+  still lead when the units agree. On periods where the units disagree or only one is covered this
+  takes a number away; it never adds one.
 - Missing or invalid dates remain **incomplete coverage** and contribute no
   invented volume to a period. Lifetime session-cost queries still show retained
   estimates. Date queries sum only `on_date`; recent queries sum `in_window`, while
@@ -346,7 +478,8 @@ them:
    and since install divided by months is close to the monthly figure.
 3. **Category diff.** Compare each category with the previous release on the same data.
    Explain every change over 5%.
-4. **Leak check.** No test-suite or benchmark sessions in the counted totals (R7).
+4. **Leak check.** No test-suite sessions or synthetic benchmark fixtures in the counted totals;
+   benchmark sessions with transcript-proven API usage count (R7).
 5. **Pending check.** No figure is quoted while re-measuring is still in progress (R13).
 6. **Copy check.** When measuring on a copy of real data, the copy must keep the
    install snapshot, a fresh setup-size cache, and transcript paths that point at the
@@ -406,6 +539,12 @@ Recovery evidence remains provisional and its public panel remains observational
 - Each archived output's search index keeps at most **256 KiB** of UTF-8 head
   and tail text, including its truncation marker. The archive remains the full
   recovery source; the smaller search copy protects later session-store writes.
+- Maps of related files (one-hop periphery shown beside a read) are built from
+  the whole file after credential redaction, so short lines and custom rules
+  spanning omitted lines are covered. A file that cannot be redacted is skipped,
+  and the outbound block is scrubbed again (skipped if that fails). When redaction
+  breaks the file's parse, the raw-source map is used only if it holds no piece of
+  a removed value; otherwise the related file shows a redacted digest instead.
 
 - Routing and estimates are estimates. They are labelled and kept separate from
   measured parts. "Measured" covers observed token changes and observed actions
@@ -427,8 +566,26 @@ A lower reading stays on hold for seven days. A completed pricing update can
 correct it immediately. A newly observed day with net costs records a debit
 correction when first booked. Each decrease records the previous value, the
 revised value and the reason. The headline shows the most recent correction
-for 14 days, and `measure.py counted-total` lists counted corrections for 90
+for 14 days, as the sum of every day restated together for the same reason, and `measure.py counted-total` lists counted corrections for 90
 days. The subtotal and the all-in balance have separate correction histories.
+
+Repeat reads found in pre-ledger Claude Code transcripts (`mk` rows) belong only
+to Claude Code's ledger. The backfill does not run under another runtime. Rows
+an earlier version wrote into another runtime's ledger stay stored but are left
+out of every count, and each day closed with them is restated once, with a
+`foreign_runtime` correction. That correction needs the stored rows. With a
+retention limit set (`TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS`, off by default),
+pruning removes those rows from another runtime's ledger, because their Claude
+sessions are not in its session log. A closed day stores only dollars and
+tokens, not their source, so a day left without rows cannot be told apart from
+the runtime's own pruned day. It keeps its closed value and is not corrected.
+
+A blocked re-fetch (`tool_archive_refetch_block`) is credited the preview the
+repeated call would have returned. It is credited the full archived size only
+when the transcript shows the host ignored the replacement. Rows logged by
+earlier versions keep the full archived size they recorded: some replayable
+rows had come back in full, so a blanket cut would remove real savings, and the
+row does not say which kind it is.
 
 ### 11.2 Apply safe savings and compact-window advice (lane B)
 The plan uses recent use, age and the user's request mix; changes require an explicit approval and have an undo receipt. A compact-window recommendation requires a 1M window, enough long sessions and positive net savings after compaction costs. An environment override blocks the recommendation.
@@ -457,14 +614,65 @@ express the same estimate in input-equivalent units for each model. The estimate
 stays out of the counted total. See `test_cold_guard.py`.
 ### 11.4 Automatic keep-warm (lane D)
 
-Open desktop sessions can use an in-session fork after you enable it with
-`measure.py keepwarm-decide set on` or approve it in the savings plan. This
-setting defaults off. Headless warm-ups default on for live terminal sessions
-and for desktop sessions using the headless fallback. The timer runs against
+Automatic keep-warm is on by default in Claude Code, in session and headless, inside a
+daily dollar limit, and only after a one-line notice. Each ping spends plan limits
+or API credits: a cache read of the whole prefix plus a small fresh request.
+
+**Notice first.** With no answer saved, nothing pings until a session start in an
+interactive terminal printed one line: that it is on, what it can spend a day, and the off
+command. The line counts as shown only after it was written out and that fact was saved.
+A print-mode, agent, delegated, cloud or desktop-only session, Windows, and every other
+runtime show no line, so they never open the default. A higher default limit needs a new line.
+
+**Daily limit.** $3.00 per rolling 24 hours (`DEFAULT_DAILY_USD`), across both paths and
+every session, checked under the spend lock. On API billing, or when billing cannot be told,
+the ledger's automatic ping cost in that window plus the next ping's whole worst case must
+fit: a full one-hour rewrite of the prefix with 5% headroom, 1,000 fresh input tokens and a
+4,096-token reply at the model's output rate (`keepwarm_budget.worst_case`,
+`OUTPUT_ALLOWANCE_TOKENS`). A large prefix whose reservation is above the limit is not pinged.
+The limit is checked before each ping; it is not a cap on one reply, which the host cannot set.
+One unusually long reply can pass it once. Its receipt is booked in full, and a receipt above
+its reservation stops automatic pings on API billing for 24 hours; plan pings are not affected
+(`keepwarm_budget.overrun`, reason `cap-overrun`). Paid pings go one at a time across sessions and
+both paths, so two long replies cannot pass it together: the next one waits for the receipt of the
+last, at most 10 minutes (`keepwarm_budget.in_flight`, reason `paid-in-flight`). The headless `--max-budget-usd` is the larger of
+the full rewrite and the reservation, capped at what is left of the day, with no floor. Billing counts as a subscription
+only when an account sign-in is recorded, fresh 5-hour and weekly meters exist, and no API key,
+gateway or cloud provider appears in the environment or in user, project or managed settings
+(`bills_dollars`). A proven subscription pays no dollars: there the ping's predicted price must
+fit the same limit, and the plan meters decide. A ping without a receipt counts as a
+full rewrite of its prefix for the whole 24 hours, a row ahead of the clock counts, and an
+unreadable cost stops pings. `keepwarm-decide set budget
+DOLLARS` lowers or raises it and 0 is off. A repository and the environment cannot change it.
+The default is $3, the owner's choice from a 30-day replay of one heavy user's history under
+the worst-case rule above: at $3 a day the replay came out ahead, at $1 a day it forecast a
+small loss. Label: estimate. One heavy user, in-sample, and no real ping has been measured yet.
+
+**Answers.** No answer, and a question that was shown but not answered, follow the default.
+An existing decline is never asked and never pinged. An unreadable settings file or an unknown
+saved value is off, for everyone. So is an unknown value in a keep-warm environment switch. A yes needs no notice and has the same limit.
+
+A yes is one of: `measure.py keepwarm-decide set on` (or approving it in the
+savings plan), or an existing keep-warm consent of `enabled`. The first covers
+in-session and headless pings; the second covers headless only. The environment is
+never a yes, because a repository's `.claude/settings.json` can set it and nothing
+tells that apart from the user: `TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=on` is ignored.
+Before the notice and after any off there is no ping, no pause record and no watcher process.
+Versions 5.13.76 through 5.13.85 ran headless by default while the documentation said it was
+disabled, with no notice and no dollar limit.
+
+Headless covers live terminal sessions and the desktop fallback. It runs against
 the open session's paused transcript and forks without saving the fork.
-`TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=off` disables headless warm-ups.
-`TOKEN_OPTIMIZER_KEEPWARM=off` disables both automatic paths. Headless also
-honors an existing keep-warm opt-out.
+The newest explicit choice wins, on both paths. `keepwarm-decide set on` is a fresh
+yes and clears an earlier decline. `set off` and `keepwarm-disable` stop both paths
+and clear an earlier yes. `TOKEN_OPTIMIZER_KEEPWARM=off` stops both paths,
+`TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=off` stops headless, and the tripwire stops both;
+each beats any choice. A decline and a yes saved together by an older version carry
+no order, so the decline wins until the next choice. A running watcher reads the
+choice again before each ping. A repository's `.claude/token-optimizer.json` can
+turn keep-warm off and cannot turn it on. Not closed: an environment variable that moves the
+config folder can point it at a file a trusted repository carries. That is the same trust
+as the hooks that repository can already run.
 
 At the cache warning, a local decision evaluates these checks in order:
 
@@ -483,8 +691,14 @@ At the cache warning, a local decision evaluates these checks in order:
 9. The return-history cache is at most seven days old. The nearest of the
    55-, 115- and 175-minute buckets needs at least 20 observable pauses.
 10. The probability of a return, calculated as returns divided by observations
-    plus ten, times the avoided write premium is at least three times the ping
-    cost. The history refresh uses 30 days of local timings and stores counts.
+    plus ten, times 73% of the avoided write premium is at least three times the
+    ping cost. Both sides use the model's exact card: the ping is a cache read of
+    the prefix plus 5%, and 1,000 fresh input tokens. 73% (`REWRITE_SHARE`) is the
+    share of the old prefix that real resumes rewrote (0.736 over 436 deduped
+    resumes, one install, 31 days). The forecast applies the same share. The
+    history refresh uses 30 days of local timings and stores counts.
+11. The ping fits in what is left of the daily limit: its worst case on API billing or when
+    billing cannot be told, its predicted price on a proven subscription.
 
 A ping proves its cache read from reported usage. It must read at least 90% of
 the prefix and write at most 5%. Missing proof or a failed threshold stops
@@ -520,3 +734,17 @@ action is hidden when the safe plan already contains a cold or keep-warm item.
 The status bar shows only a firm action worth at least $5 per month, and pauses
 it for 30 days after seven days unless its value doubles. The command changes no
 settings; decline and restore only update the optimizer's own data directory.
+
+### 11.6 The printed list and its total
+
+`measure.py next` prints the section 11.5 values, the individual items of the safe plan, and the priced settings in the
+daily usage recommendations record (complete, 30-day window, at most 7 days old). It prices nothing
+itself. Every line is an estimate of future spend avoided and none of it enters a savings total.
+
+Printed lines sort by value; `--json` keeps the `actions` list of section 11.5 and adds this one as `changes`. The total is the highest-value set of lines in which no two can claim the same
+dollars. Lines left out name the line they overlap. Unpriced lines are listed last and add nothing.
+Overlapping pools (`change_list.OVERLAPS`): skill archives and the skill list; setup trims, earlier
+compaction, cold fresh starts and keep-warm (all priced on carried context); routing with targeted
+edits and stale re-reads (all priced on the same fresh input and output). When the safe plan's items
+do not add up to its total, the plan is one line marked "(not in
+the total)" and is never added.

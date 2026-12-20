@@ -31,6 +31,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Optional
 
+import delta_serve; from path_privacy import redacted, safe_path
 from hook_io import read_stdin_hook_input
 from plugin_env import is_v5_flag_enabled, resolve_snapshot_dir
 from runtime_env import project_config_value, run_origin, runtime_home
@@ -52,7 +53,6 @@ except ImportError:
     _redact_creds = None
     _pop_redaction_warning = None
 
-
 def _redact_for_storage(text: str) -> Optional[str]:
     """Credential-redacted copy of ``text`` for persistence, or None.
 
@@ -69,17 +69,15 @@ def _redact_for_storage(text: str) -> Optional[str]:
         return None
 
 def _marker_key(kind: str, file_path: str) -> Optional[str]:
-    """``<kind>:<redacted path>`` meta key for a first-read ledger marker.
+    """``<kind>:sha256:<hex>`` meta key for a first-read ledger marker.
 
-    The key is persisted in the session store, and a path can embed a token (a
-    URL-ish checkout dir, a credential in a cache folder name). Writer and
-    lookup both build the key here, so they always agree; a path with no
-    credential shape keeps its plain key. None means "do not persist": the
-    redactor is missing or refused, and the marker is simply not armed.
+    The key is persisted in the session store, and a path can embed a token, so
+    it is a digest of the path: no path text reaches disk, and two paths that
+    redact alike keep separate markers. Writer and lookup both build it here; an
+    older redacted-path marker just misses, never matches a different file.
     """
-    safe = _redact_for_storage(file_path)
-    return None if safe is None else f"{kind}:{safe}"
-
+    import hashlib
+    return f"{kind}:sha256:" + hashlib.sha256(file_path.encode("utf-8", "surrogatepass")).hexdigest()
 
 from structure_map import (
     StructureMapResult,
@@ -641,7 +639,7 @@ def _check_escape_hatch(
     )
     if not quiet:
         print(
-            f"[Read Cache] Escape hatch: allowing read after {consecutive_denials} consecutive denials: {file_path}",
+            f"[Read Cache] Escape hatch: allowing read after {consecutive_denials} consecutive denials: {safe_path(file_path)}",
             file=sys.stderr,
         )
     return True
@@ -675,7 +673,7 @@ def _log_decision(
     entry = {
         "ts": time.time(),
         "decision": decision,
-        "file": file_path,
+        "file": safe_path(file_path),
         "reason": reason,
         "session": session_id,
     }
@@ -769,7 +767,7 @@ def _build_structure_message(
 ) -> str:
     return "\n".join(
         [
-            f"[Token Optimizer] {Path(file_path).name} is unchanged (already read this session).",
+            f"[Token Optimizer] {safe_path(Path(file_path).name)} is unchanged (already read this session).",
             f"Using {summary.replacement_type} view (~{net_saved_tokens_est:,} tokens saved).",
             "You can still Edit this file directly, or Read a specific range (offset/limit) for full content.",
             "",
@@ -780,7 +778,7 @@ def _build_structure_message(
 
 def _build_reason_only_message(file_path: str) -> str:
     return (
-        f"[Token Optimizer] {Path(file_path).name} is unchanged, already in context, and was already "
+        f"[Token Optimizer] {safe_path(Path(file_path).name)} is unchanged, already in context, and was already "
         "summarized in this session. You can still Edit this file or Read a specific range."
     )
 
@@ -1155,11 +1153,11 @@ def _inject_periphery_skeletons(
         if not related:
             return
         shown = []
-        block = build_periphery_skeleton(related, shown_paths=shown)
+        block = redacted(build_periphery_skeleton(related, shown_paths=shown) or "")  # outbound backstop; None skips
         if not block:
             return
         message = (
-            f"[Token Optimizer] Periphery skeletons for {Path(file_path).name} "
+            f"[Token Optimizer] Periphery skeletons for {safe_path(Path(file_path).name)} "
             f"(one-hop relations: {len(related)}). The file you opened is served "
             f"in full; these are bounded maps of related files."
         )
@@ -1368,7 +1366,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
 
     if _is_contextignored(file_path):
         funnel.row["exit_reason"] = "contextignore"
-        reason = f"Blocked by .contextignore: {Path(file_path).name}"
+        reason = f"Blocked by .contextignore: {safe_path(Path(file_path).name)}"
         # The read is fully denied, so the tokens that would have entered context
         # are genuinely saved (measured / realized — TO performed the prevention).
         # Estimate from file size (st_size//4), matching the redundant-read path's
@@ -1402,10 +1400,10 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             "contextignore_block",
             ignore_tokens_est,
             session_id,
-            Path(file_path).name,
+            safe_path(Path(file_path).name),
         )
         if not quiet:
-            print(f"[Read Cache] Blocked by .contextignore: {file_path}", file=sys.stderr)
+            print(f"[Read Cache] Blocked by .contextignore: {safe_path(file_path)}", file=sys.stderr)
         _emit_pretool_response("deny", reason)
         return
 
@@ -1428,7 +1426,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         if finding:
             size_mb = binary_size / (1024 * 1024)
             context_msg = (
-                f"[Token Optimizer] {Path(file_path).name} is a {ext} file "
+                f"[Token Optimizer] {safe_path(Path(file_path).name)} is a {ext} file "
                 f"({size_mb:.1f}MB, ~{finding['savings_tokens']:,} estimated tokens). "
                 f"{finding['suggestion']}"
             )
@@ -1454,7 +1452,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             )
             if not quiet:
                 print(
-                    f"[Read Cache] Binary ingestion warning: {file_path} "
+                    f"[Read Cache] Binary ingestion warning: {safe_path(file_path)} "
                     f"(~{finding['savings_tokens']:,} tokens)",
                     file=sys.stderr,
                 )
@@ -1474,7 +1472,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                 "hint_followed",
                 _HINT_FOLLOW_AVOIDED_TOKENS,
                 session_id,
-                f"hint->read: {os.path.basename(file_path)}",
+                f"hint->read: {safe_path(os.path.basename(file_path))}",
             )
     except Exception:
         pass
@@ -1642,7 +1640,8 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                 break
 
     funnel.metadata(mtime_match, size_match, range_covered)
-    if not (mtime_match and size_match and range_covered):
+    # #361: the read after a delta deny must reach the host, which has no successful read of the file yet.
+    if not (mtime_match and size_match and range_covered) or delta_serve.post_delta_full_read_required(entry, mtime_match, size_match):
         funnel.row["exit_reason"] = "metadata_or_range"
         # v5.0: Delta mode -- return diff instead of allowing full re-read
         delta_enabled = _is_v5_delta_enabled()
@@ -1677,11 +1676,12 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                         if (
                             safe_new_content != new_content
                             or "[CREDENTIAL REDACTED:" in old_content
+                            or _redact_for_storage(old_content) != old_content  # legacy raw row
                         ):
                             delta_text, delta_stats = None, None
                         else:
                             delta_text, delta_stats = compute_delta(
-                                old_content, safe_new_content, Path(file_path).name
+                                old_content, safe_new_content, safe_path(Path(file_path).name)
                             )
                         # Guard: if the diff is no smaller than the file, serving
                         # it would cost MORE tokens or bytes than a full re-read.
@@ -1700,76 +1700,16 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                             if delta_tokens >= old_tokens or delta_bytes >= new_bytes:
                                 delta_text = None  # diff too large, fall through
                         if delta_text is not None:
-                            entry["mtime_ns"] = current_stat.st_mtime_ns
-                            entry["size_bytes"] = current_stat.st_size
-                            entry["content_hash"] = new_hash
-                            entry["read_count"] = int(entry.get("read_count", 0) or 0) + 1
-                            entry["last_access"] = time.time()
-                            _reset_replacement_state(entry)
-                            if len(safe_new_content.encode("utf-8", errors="replace")) <= MAX_CONTENT_CACHE_BYTES:
-                                store.upsert_cached_content(file_path, safe_new_content, new_hash)
-                                cached = store.get_cached_content(file_path)
-                                if not cached or cached.get("content_hash") != new_hash:
-                                    entry["content_hash"] = None
-                                    store.delete_cached_content(file_path)
-                            else:
-                                entry["content_hash"] = None
-                                store.delete_cached_content(file_path)
-                            store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)
-
-                            net_saved = max(0, old_tokens - delta_tokens)
-
-                            _log_decision(
-                                "block",
-                                file_path,
-                                f"delta_read_{entry['read_count']}",
-                                session_id,
-                                mode=mode,
-                                actual_substitution=True,
-                                eligible=True,
-                                language=language,
-                                reason_code="delta_diff",
-                                offset=offset,
-                                limit=limit,
-                                replacement_type="delta",
-                                file_tokens_est=old_tokens,
-                                replacement_tokens_est=delta_tokens,
-                                net_saved_tokens_est=net_saved,
-                                replacement_fingerprint=new_hash[:16],
-                                repeat_replacement_count=0,
-                                save_hook_additional_context_enabled=save_hook_context_enabled,
+                            delta_serve.serve_delta(
+                                file_path=file_path, entry=entry, store=store, reset_epoch=reset_epoch,
+                                session_id=session_id, mode=mode, language=language, offset=offset, limit=limit,
+                                quiet=quiet, save_hook_context_enabled=save_hook_context_enabled,
+                                current_stat=current_stat, new_hash=new_hash, safe_new_content=safe_new_content,
+                                delta_text=delta_text, delta_stats=delta_stats, old_tokens=old_tokens,
+                                delta_tokens=delta_tokens, max_cache_bytes=MAX_CONTENT_CACHE_BYTES,
+                                emit_fn=_emit_pretool_response, log_decision_fn=_log_decision,
+                                log_savings_fn=_log_savings_event, reset_fn=_reset_replacement_state,
                             )
-                            _log_savings_event("delta_read", net_saved, session_id,
-                                               f"{Path(file_path).name}:+{delta_stats['added']}/-{delta_stats['removed']}")
-                            # Log to compression_events for v5 telemetry
-                            try:
-                                sys.path.insert(0, str(Path(__file__).resolve().parent))
-                                from measure import _log_compression_event
-                                _log_compression_event(
-                                    feature="delta_read",
-                                    original_text=" " * (old_tokens * 4),  # proxy
-                                    compressed_text=delta_text,
-                                    session_id=session_id,
-                                    command_pattern=f"Read:{Path(file_path).name}",
-                                    quality_preserved=True,
-                                    verified=True,
-                                    tier="measured",  # realized: reaches headline explicitly
-                                    detail=f"+{delta_stats['added']}/-{delta_stats['removed']}",
-                                )
-                            except Exception:
-                                pass
-                            if not quiet:
-                                print(
-                                    f"[Read Cache] Delta mode: {file_path} "
-                                    f"(+{delta_stats['added']}/-{delta_stats['removed']}, saved~{net_saved:,})",
-                                    file=sys.stderr,
-                                )
-                            reason = (
-                                f"{Path(file_path).name} was edited; showing diff "
-                                f"(+{delta_stats['added']}/-{delta_stats['removed']} lines) "
-                                f"instead of full re-read."
-                            )
-                            _emit_pretool_response("deny", reason, delta_text)
                             return  # EXIT: delta handled, do NOT evaluate structure map
                     else:
                         # Hash unchanged despite mtime change (e.g., touch). Allow normal read.
@@ -1778,13 +1718,14 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                 pass  # Fail open: fall through to normal allow
 
         file_changed = not (mtime_match and size_match)
-        reason_code_allow = "file_modified" if file_changed else "new_range"
+        reason_code_allow = "file_modified" if file_changed else (
+            "post_delta_reread" if delta_serve.post_delta_full_read_required(entry, mtime_match, size_match) else "new_range")
         entry["mtime_ns"] = current_stat.st_mtime_ns
         entry["size_bytes"] = current_stat.st_size
         if file_changed:
             entry["ranges_seen"] = [[offset, limit]]
         else:
-            ranges_seen.append([offset, limit])
+            if [offset, limit] not in ranges_seen: ranges_seen.append([offset, limit])
             if len(ranges_seen) > 20:
                 ranges_seen = ranges_seen[-20:]
             entry["ranges_seen"] = ranges_seen
@@ -1810,7 +1751,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         elif delta_enabled and offset == 0 and limit == 0 and cache_needs_clear_after_read:
             entry["content_hash"] = None
             store.delete_cached_content(file_path)
-        elif delta_enabled and offset == 0 and limit == 0 and not entry.get("cached_content"):
+        elif delta_enabled and offset == 0 and limit == 0 and not entry.get("cached_content") and not (cached and cached.get("content_hash") == entry.get("content_hash")):
             try:
                 from delta_diff import is_delta_eligible, content_hash, MAX_CONTENT_CACHE_BYTES
                 if is_delta_eligible(file_path):
@@ -1824,6 +1765,8 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                             store.upsert_cached_content(file_path, safe_fc, safe_hash)
             except Exception:
                 pass
+        if reason_code_allow == "post_delta_reread" and offset == 0 and limit == 0:
+            delta_serve.emit_reread_debit(entry=entry, file_path=file_path, session_id=session_id, log_savings_fn=_log_savings_event)
         _reset_replacement_state(entry)
         store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)
         _log_decision(
@@ -1908,7 +1851,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             confidence=summary.confidence if summary else 0.0,
         )
         if not quiet and mode == "warn":
-            print(f"[Read Cache] Redundant read allowed in warn mode: {file_path}", file=sys.stderr)
+            print(f"[Read Cache] Redundant read allowed in warn mode: {safe_path(file_path)}", file=sys.stderr)
         return
 
     if eligible_structure and summary is not None:
@@ -1945,7 +1888,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         net_saved_tokens_est = max(0, tokens_est - replacement_tokens_est)
         if repeat_count == 1:
             reason = (
-                f"{Path(file_path).name} is unchanged and already in context; "
+                f"{safe_path(Path(file_path).name)} is unchanged and already in context; "
                 f"using {summary.replacement_type} view."
             )
         else:
@@ -1982,7 +1925,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                     original_text=" " * (tokens_est * 4),  # proxy
                     compressed_text=summary.replacement_text if summary.replacement_text else "",
                     session_id=session_id,
-                    command_pattern=f"Read:{Path(file_path).name}",
+                    command_pattern=f"Read:{safe_path(Path(file_path).name)}",
                     quality_preserved=True,
                     verified=False,  # we don't know if AI would have used full file
                     detail=f"type={summary.replacement_type} confidence={summary.confidence:.2f} repeat={repeat_count} lang={language}",
@@ -1991,7 +1934,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                 pass
         if not quiet:
             print(
-                f"[Read Cache] Blocked redundant read #{entry['read_count']}: {file_path} "
+                f"[Read Cache] Blocked redundant read #{entry['read_count']}: {safe_path(file_path)} "
                 f"(mode={mode}, replacement={summary.replacement_type}, repeat={repeat_count}, "
                 f"saved~{net_saved_tokens_est:,})",
                 file=sys.stderr,
@@ -2001,7 +1944,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         funnel.row["output_emitted"] = True
         funnel.row["event_written"] = _log_savings_event(
             "structure_map", net_saved_tokens_est, session_id,
-            f"{Path(file_path).name}:{summary.replacement_type}:repeat={repeat_count}")
+            f"{safe_path(Path(file_path).name)}:{summary.replacement_type}:repeat={repeat_count}")
         return
 
     if mode == "block":
@@ -2041,10 +1984,10 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             "redundant_block",
             block_net_saved,
             session_id,
-            f"{Path(file_path).name}:redundant_read_{entry['read_count']}",
+            f"{safe_path(Path(file_path).name)}:redundant_read_{entry['read_count']}",
         )
         reason = (
-            f"{Path(file_path).name} is unchanged and already in context; "
+            f"{safe_path(Path(file_path).name)} is unchanged and already in context; "
             "redundant reread blocked. You can still Edit this file or Read a specific range."
         )
         _emit_pretool_response("deny", reason)
@@ -2289,6 +2232,7 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
         existing["ranges_seen"] = []  # content changed; old ranges are stale
         existing["last_access"] = time.time()
         _reset_replacement_state(existing)
+        existing["delta_debit_tokens"] = 0
 
         if new_fc is not None and new_hash is not None:
             existing["content_hash"] = new_hash
@@ -2313,7 +2257,6 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
             store.delete_cached_content(file_path)
         except Exception:
             pass
-
 
 def handle_stats(session_id: str) -> None:
     """Print cache stats for a session."""

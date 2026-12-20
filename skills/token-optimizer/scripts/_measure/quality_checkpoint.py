@@ -4,6 +4,20 @@ import json
 import os
 from collections import Counter, deque
 
+# A hook can arm a time/byte bound around a transcript scan (#378); unarmed,
+# both checks are no-ops. Payloads that do not ship the module get no-ops too.
+try:
+    from transcript_scan_bound import ScanBudgetExceeded, check, check_start
+except ImportError:
+    class ScanBudgetExceeded(Exception):
+        pass
+
+    def check(bytes_read):
+        return None
+
+    def check_start(handle):
+        return None
+
 
 def _anchor(handle, offset):
     handle.seek(max(0, offset - 4096))
@@ -64,13 +78,17 @@ def restore(handle, checkpoint):
 
 
 def lines(handle, max_line):
+    check_start(handle)
+    start = handle.tell()
     while True:
         offset = handle.tell()
+        check(offset - start)
         line = handle.readline(max_line + 1)
         if not line:
             break
         if len(line) > max_line:
             while line and not line.endswith(b'\n'):
+                check(handle.tell() - start)
                 line = handle.readline(65536)
             continue
         yield offset, line.decode('utf-8', errors='replace')
@@ -106,14 +124,30 @@ def status_telemetry(path, previous=None):
             state['read_from'] = offset
             handle.seek(offset)
             completed = set(state['_completed'])
+            # Honour a hook's scan bound (#378): this is the second full-file
+            # read inside quality_cache. A stop keeps what was read so far, at a
+            # line boundary, so the next call resumes here instead of from 0.
             while True:
                 line_start = handle.tell()
+                try:
+                    check(line_start - offset)
+                except ScanBudgetExceeded:
+                    break
                 line = handle.readline(16 * 1024 * 1024 + 1)
                 if not line:
                     break
                 if len(line) > 16 * 1024 * 1024:
+                    stopped = False
                     while line and not line.endswith(b'\n'):
+                        try:
+                            check(handle.tell() - offset)
+                        except ScanBudgetExceeded:
+                            stopped = True
+                            break
                         line = handle.readline(65536)
+                    if stopped:
+                        handle.seek(line_start)  # resume at this line next time
+                        break
                     if line.endswith(b'\n'):
                         continue
                 if not line.endswith(b'\n'):

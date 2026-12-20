@@ -30,7 +30,7 @@ import sqlite3
 import sys
 import time
 import uuid
-import session_store_guard
+import path_privacy, session_store_guard
 from _measure import session_store_spool
 from pathlib import Path
 from typing import Any, Optional
@@ -48,7 +48,7 @@ MAX_DB_SIZE_BYTES = 50 * 1024 * 1024  # 50MB cap
 # archives cannot fill the 50MB session DB and pause every later write.
 MAX_TOOL_OUTPUT_INDEX_BYTES = 256 * 1024
 _INDEX_TRUNCATED_MARKER = "\n[... index truncated ...]\n"
-CLEANUP_AGE_HOURS = 48
+CLEANUP_AGE_HOURS = session_store_guard.DEFAULT_RETENTION_HOURS
 
 # v2: added tool_outputs lineage columns + the FTS5 archive index, and
 # converted that index to an external-content mirror of tool_outputs. The bump
@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS file_reads (
     repeat_replacement_count INTEGER DEFAULT 0,
     last_structure_reason TEXT DEFAULT '',
     last_structure_confidence REAL DEFAULT 0.0,
-    last_tool_use_id TEXT DEFAULT ''
+    last_tool_use_id TEXT DEFAULT '', delta_debit_tokens INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_file_reads_last_access ON file_reads(last_access DESC);
 CREATE TABLE IF NOT EXISTS tool_outputs (
@@ -267,10 +267,9 @@ class SessionStore(ResetEpochMixin):
         # U6/fix-1: probe + setup the external-content FTS5 mirror (LIKE
         # fallback). Backfills legacy rows once, gated on prior_version < 2.
         self._ensure_fts5_index(conn, prior_version)
-        conn.execute(
-            "INSERT OR REPLACE INTO session_meta (key, value) VALUES (?, ?)",
-            ("_schema_version", str(_SCHEMA_VERSION)),
-        )
+        if prior_version != _SCHEMA_VERSION:
+            conn.execute("INSERT OR REPLACE INTO session_meta (key, value) VALUES (?, ?)",
+                         ("_schema_version", str(_SCHEMA_VERSION)))
         conn.commit()
 
     @staticmethod
@@ -327,11 +326,10 @@ class SessionStore(ResetEpochMixin):
             cols = {r[1] for r in conn.execute("PRAGMA table_info(file_reads)").fetchall()}
         except sqlite3.DatabaseError:
             return
-        if "last_tool_use_id" not in cols:
-            try:
-                conn.execute("ALTER TABLE file_reads ADD COLUMN last_tool_use_id TEXT DEFAULT ''")
-            except sqlite3.OperationalError:
-                pass
+        for col, decl in (("last_tool_use_id", "TEXT DEFAULT ''"), ("delta_debit_tokens", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in cols:
+                try: conn.execute(f"ALTER TABLE file_reads ADD COLUMN {col} {decl}")
+                except sqlite3.OperationalError: pass
 
     def _ensure_command_outputs_columns(self, conn: sqlite3.Connection) -> None:
         """Add last_tool_use_id to command_outputs if absent, so cross-turn
@@ -404,8 +402,8 @@ class SessionStore(ResetEpochMixin):
             return
         if SessionStore._fts5_available is None:
             try:
-                conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS _fts5_probe USING fts5(x)")
-                conn.execute("DROP TABLE IF EXISTS _fts5_probe")
+                conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp._fts5_probe USING fts5(x)")
+                conn.execute("DROP TABLE IF EXISTS temp._fts5_probe")
                 SessionStore._fts5_available = True
             except sqlite3.OperationalError as exc:
                 if _is_real_fts_absence(exc):
@@ -852,7 +850,7 @@ class SessionStore(ResetEpochMixin):
                LIMIT ?""",
             (limit,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        return path_privacy.shown_rows(rows, "summary")
 
     # ----- queries for dynamic compact instructions -----
 
@@ -1005,6 +1003,6 @@ def context_reset_at(session_id: str, snapshot_dir: Optional[Path] = None) -> fl
         return 0.0
 
 
-def cleanup_old_stores(max_age_hours: int = CLEANUP_AGE_HOURS) -> int:
-    """Delete session store DBs older than max_age_hours. Returns count deleted."""
-    return session_store_guard.prune_old_stores(SESSION_STORE_DIR, time.time() - max_age_hours * 3600)
+def cleanup_old_stores(max_age_hours: Optional[int] = None) -> int:
+    """Delete store DBs older than max_age_hours (default: retention_hours()). Returns count deleted."""
+    return session_store_guard.prune_old_stores(SESSION_STORE_DIR, time.time() - (session_store_guard.retention_hours() if max_age_hours is None else max_age_hours) * 3600)

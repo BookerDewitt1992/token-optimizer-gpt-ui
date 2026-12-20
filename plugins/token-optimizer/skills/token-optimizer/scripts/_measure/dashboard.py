@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, coverage_report, dashboard_history, feature_health, holdout_report, structural_ledger, archive_health
+from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain, codex_quality
 
 def _daemon_is_running():
     """Return True iff the dashboard daemon identity probe passes.
@@ -114,7 +114,7 @@ def _open_dashboard(fallback_filepath):
     _measure_facade._open_in_browser(fallback_filepath)
 
 def _serve_dashboard(filepath, port=None, host=None):
-    """Serve the dashboard over HTTP for headless/remote access."""
+    """Serve the dashboard over HTTP. The page is served only at localhost."""
     _measure_facade = _compat.facade()
     import http.server
     import socketserver
@@ -141,11 +141,9 @@ def _serve_dashboard(filepath, port=None, host=None):
 
     class DashboardHandler(handler):
         def __init__(self, *a, **kw):
-            _measure_facade = _compat.facade()
             super().__init__(*a, directory=serve_dir, **kw)
 
         def log_message(self, *args):
-            _measure_facade = _compat.facade()
             pass  # suppress per-request logs (overrides BaseHTTPRequestHandler)
 
         def end_headers(self):
@@ -159,12 +157,25 @@ def _serve_dashboard(filepath, port=None, host=None):
             super().end_headers()
 
         def _is_dashboard_request(self):
-            _measure_facade = _compat.facade()
-            requested = self.path.lstrip("/").split("?")[0]
-            return requested in ("", "token-optimizer", filename)
+            return self.path.lstrip("/").split("?")[0] in ("", "token-optimizer", filename)
+
+        def _local_origin(self):
+            import re
+            return bool(re.fullmatch(r"http://(localhost|127\.0\.0\.1|\[::1\]):[0-9]+", self.headers.get("Origin", "")))
+
+        def _require_loopback_peer(self):
+            """The token and every change are for this machine only."""
+            import ipaddress
+            try:
+                ip = ipaddress.ip_address(self.client_address[0])
+                ok = "%" not in self.client_address[0] and (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+            except ValueError:
+                ok = False
+            if not ok:
+                self._json_response(403, {"ok": False, "msg": "loopback-only"})
+            return ok
 
         def _redirect_root(self):
-            _measure_facade = _compat.facade()
             if self._is_dashboard_request():
                 if self.path.lstrip("/").split("?")[0] != filename:
                     self.send_response(302)
@@ -175,7 +186,6 @@ def _serve_dashboard(filepath, port=None, host=None):
 
         def _check_allowed(self):
             """Only serve the dashboard file itself, nothing else."""
-            _measure_facade = _compat.facade()
             if not self._is_dashboard_request():
                 self.send_error(403, "Forbidden")
                 return False
@@ -195,12 +205,10 @@ def _serve_dashboard(filepath, port=None, host=None):
             # v5.4.19 per-install token endpoint (H-2/M-4). Only served to
             # localhost Origin+Host so a foreign site cannot exfiltrate it.
             if path_only == "/api/token":
-                origin = self.headers.get("Origin", "")
-                host = self.headers.get("Host", "")
-                origin_ok = (not origin) or any(
-                    origin.startswith(p) for p in ("http://127.0.0.1:", "http://localhost:", "http://[::1]:")
-                )
-                if not origin_ok or not _measure_facade._is_localhost_host_header(host):
+                if not self._require_loopback_peer():
+                    return
+                origin_ok = not self.headers.get("Origin", "") or self._local_origin()
+                if not origin_ok or not _measure_facade._is_localhost_host_header(self.headers.get("Host", "")):
                     self.send_error(403, "Forbidden")
                     return
                 self._json_response(200, {"token": _measure_facade._read_daemon_token()})
@@ -221,9 +229,7 @@ def _serve_dashboard(filepath, port=None, host=None):
                     return
                 self._json_response(200, payload)
                 return
-            if self._redirect_root():
-                return
-            if not self._check_allowed():
+            if self._redirect_root() or not self._check_allowed():
                 return
             # H-1 DNS rebinding defense: GETs to static assets must come from localhost Host
             if not _measure_facade._is_localhost_host_header(self.headers.get("Host", "")):
@@ -233,9 +239,7 @@ def _serve_dashboard(filepath, port=None, host=None):
 
         def do_HEAD(self):
             _measure_facade = _compat.facade()
-            if self._redirect_root():
-                return
-            if not self._check_allowed():
+            if self._redirect_root() or not self._check_allowed():
                 return
             if not _measure_facade._is_localhost_host_header(self.headers.get("Host", "")):
                 self.send_error(421, "Misdirected Request")
@@ -250,10 +254,11 @@ def _serve_dashboard(filepath, port=None, host=None):
               - Enforce Host allowlist (defeats DNS rebinding).
               - Require X-TO-Token matching per-install secret.
             """
-            # C-2 fix: require a non-empty, localhost-prefixed Origin.
             _measure_facade = _compat.facade()
-            origin = self.headers.get("Origin", "")
-            if not origin or not any(origin.startswith(p) for p in ("http://127.0.0.1:", "http://localhost:", "http://[::1]:")):
+            if not self._require_loopback_peer():
+                return
+            # C-2 fix: require a non-empty localhost Origin.
+            if not self._local_origin():
                 self.send_error(403, "Forbidden: invalid origin")
                 return
 
@@ -404,40 +409,35 @@ def _serve_dashboard(filepath, port=None, host=None):
                 {"ok": ok, "message": msg, "manage": fresh_manage}
             )
 
+        def _send_allowed_origin(self):
+            origin = self.headers.get("Origin", "")
+            server_port = self.server.server_address[1]
+            if origin in (f"http://127.0.0.1:{server_port}", f"http://localhost:{server_port}", f"http://[::1]:{server_port}"):
+                self.send_header("Access-Control-Allow-Origin", origin)
+
         def _json_response(self, code, data):
             _measure_facade = _compat.facade()
             body = _measure_facade.json.dumps(data, default=str).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
-            origin = self.headers.get("Origin", "")
-            server_port = getattr(self.server, "server_port", None)
-            if server_port is None and getattr(self.server, "server_address", None):
-                server_port = self.server.server_address[1]
-            if origin in (f"http://127.0.0.1:{server_port}", f"http://localhost:{server_port}"):
-                self.send_header("Access-Control-Allow-Origin", origin)
+            self._send_allowed_origin()
             self.end_headers()
             self.wfile.write(body)
 
         def do_OPTIONS(self):
             """Handle CORS preflight."""
-            _measure_facade = _compat.facade()
             self.send_response(204)
-            origin = self.headers.get("Origin", "")
-            server_port = getattr(self.server, "server_port", None)
-            if server_port is None and getattr(self.server, "server_address", None):
-                server_port = self.server.server_address[1]
-            if origin in (f"http://127.0.0.1:{server_port}", f"http://localhost:{server_port}"):
-                self.send_header("Access-Control-Allow-Origin", origin)
+            self._send_allowed_origin()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-TO-Token")
             self.end_headers()
 
-    display_host = "localhost" if host == "127.0.0.1" else host
+    display_host = "localhost" if host in ("127.0.0.1", "0.0.0.0") else host
     print("\n  Serving dashboard at:")
     print(f"    http://{display_host}:{port}/")
-    if host == "0.0.0.0":
-        print("    (accessible from any machine on your network)")
+    if host not in ("127.0.0.1", "localhost"):
+        print("    (the page opens only at localhost, but a proxy on your network can still forward it.\n     Use --host 127.0.0.1 to keep it on this machine; for another device use setup-daemon)")
     print("\n  Press Ctrl+C to stop.\n")
 
     with socketserver.TCPServer((host, port), DashboardHandler) as httpd:
@@ -788,7 +788,7 @@ def generate_dashboard(coord_path):
         "quality": quality,
         "manage": management,
         "hooks": hook_status,
-        "savings": savings_data,
+        "savings": capacity_gain.attach(savings_data),
         "compression_coverage": compression_coverage,
         "cache_health": cache_health,
         "feature_health": feature_health.collect(_measure_facade.TRENDS_DB),
@@ -2537,7 +2537,7 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
         "quality": quality,
         "manage": management,
         "hooks": hook_status,
-        "savings": savings_data,
+        "savings": capacity_gain.attach(savings_data),
         "archive_replacement_check": archive_health.replacement_check(_measure_facade),
         "cache_health": cache_health,
         "feature_health": feature_health.collect(_measure_facade.TRENDS_DB),
@@ -2836,7 +2836,8 @@ def _query_trends_db(conn, days):
     window_pred, window_params = _measure_facade._activity_window_predicate(conn, cutoff)
     population_metrics = _measure_facade._query_dashboard_population_metrics(conn, days)
     spent_basis = _measure_facade._dashboard_spent_token_basis(conn, days=days)
-    coverage = _measure_facade.activity_coverage(conn)
+    own = own_price_card.own_rows_sql(_measure_facade)
+    coverage = _measure_facade.activity_coverage(conn, own)
 
     # Basic stats
     # v5.4.9: "Total tokens" matches Claude Code Desktop methodology exactly:
@@ -2862,14 +2863,14 @@ def _query_trends_db(conn, days):
                     COALESCE(cache_create_1h_tokens, 0)
                     + COALESCE(cache_create_5m_tokens, 0)
                   ), 0) as total_cache_create
-           FROM session_activity WHERE date >= ?""", (cutoff,)
+           FROM session_activity WHERE date >= ? """ + own, (cutoff,)
     ).fetchone()
 
     # Per-session fresh_input with non-negative clamp (see comment above).
     fresh_rows = conn.execute(
         """SELECT input_tokens * (1.0 - COALESCE(cache_hit_rate, 0)) as bp_c,
                   COALESCE(cache_create_1h_tokens, 0) + COALESCE(cache_create_5m_tokens, 0) as cc
-           FROM session_activity WHERE date >= ?""", (cutoff,)
+           FROM session_activity WHERE date >= ? """ + own, (cutoff,)
     ).fetchall()
     _total_fresh_clamped = sum(max(0, (r["bp_c"] or 0) - (r["cc"] or 0)) for r in fresh_rows)
 
@@ -2891,17 +2892,25 @@ def _query_trends_db(conn, days):
     total_billable_tokens = total_fresh_input + total_cache_create + total_output
 
     # Skill usage
-    skill_rows = conn.execute(
-        """SELECT skill, SUM(session_count) as sess, SUM(invocations) as inv
-           FROM skill_daily WHERE date >= ? GROUP BY skill ORDER BY sess DESC""",
-        (cutoff,),
-    ).fetchall()
+    if _measure_facade.detect_runtime() == "hermes":
+        skill_rows = conn.execute(
+            """SELECT skill.key AS skill, COUNT(DISTINCT a.id) AS sess
+               FROM session_activity a, json_each(CASE WHEN json_valid(a.skills_json)
+                    THEN a.skills_json ELSE '{}' END) skill
+               WHERE a.date >= ? """ + own + " GROUP BY skill.key ORDER BY sess DESC", (cutoff,),
+        ).fetchall()
+    else:
+        skill_rows = conn.execute(
+            """SELECT skill, SUM(session_count) as sess, SUM(invocations) as inv
+               FROM """ + own_price_card.own_table(_measure_facade, conn, "skill_daily") + """ WHERE date >= ? GROUP BY skill ORDER BY sess DESC""",
+            (cutoff,),
+        ).fetchall()
     skill_sessions = {r["skill"]: r["sess"] for r in skill_rows}
 
     # Model mix
     model_rows = conn.execute(
         """SELECT model, SUM(total_tokens) as tot
-           FROM model_daily WHERE date >= ? GROUP BY model ORDER BY tot DESC""",
+           FROM """ + own_price_card.own_table(_measure_facade, conn, "model_daily") + """ WHERE date >= ? GROUP BY model ORDER BY tot DESC""",
         (cutoff,),
     ).fetchall()
     billable_model_mix = {r["model"]: r["tot"] for r in model_rows}
@@ -2909,7 +2918,7 @@ def _query_trends_db(conn, days):
     reported_combined_rows = 0
     for parent_raw, combined_raw in conn.execute(
             "SELECT parent_daily_usage_json,daily_usage_json FROM session_log "
-            "WHERE COALESCE(is_sidechain,0)=0" + window_pred, window_params):
+            "WHERE COALESCE(is_sidechain,0)=0 " + own + window_pred, window_params):
         raw, provenance = _measure_facade._spent_daily_usage(parent_raw, combined_raw)
         usage = _measure_facade._safe_json_dict(raw)
         in_window = False
@@ -2928,7 +2937,7 @@ def _query_trends_db(conn, days):
     # Subagents
     sub_rows = conn.execute(
         """SELECT agent_type, SUM(spawn_count) as tot
-           FROM subagent_daily WHERE date >= ? GROUP BY agent_type ORDER BY tot DESC""",
+           FROM """ + own_price_card.own_table(_measure_facade, conn, "subagent_daily") + """ WHERE date >= ? GROUP BY agent_type ORDER BY tot DESC""",
         (cutoff,),
     ).fetchall()
     subagents = {r["agent_type"]: r["tot"] for r in sub_rows}
@@ -2936,7 +2945,7 @@ def _query_trends_db(conn, days):
     # Tool calls (aggregate from session_log JSON)
     total_tools = {}
     tool_rows = conn.execute(
-        "SELECT tool_calls_json FROM session_activity WHERE date >= ? AND tool_calls_json IS NOT NULL",
+        "SELECT tool_calls_json FROM session_activity WHERE date >= ? AND tool_calls_json IS NOT NULL " + own,
         (cutoff,),
     ).fetchall()
     for tr in tool_rows:
@@ -2972,7 +2981,7 @@ def _query_trends_db(conn, days):
                 used_skills.add(s)
         else:
             used_skills.add(s)
-    never_used = installed_skills - used_skills
+    never_used = set() if _measure_facade.detect_runtime() == "codex" else installed_skills - used_skills  # Codex counts no skill use
     never_used_overhead = len(never_used) * _measure_facade.TOKENS_PER_SKILL_APPROX
 
     # Trajectory
@@ -2994,7 +3003,7 @@ def _query_trends_db(conn, days):
                   subagents_json, model_usage_json, slug, topic, project,
                   model_usage_breakdown_json, daily_usage_json, parent_daily_usage_json,
                   quality_score, quality_grade
-           FROM session_log WHERE 1=1""" + window_pred + """ ORDER BY date DESC""",
+           FROM session_log WHERE 1=1 """ + own + window_pred + """ ORDER BY date DESC""",
         window_params,
     ).fetchall()
 
@@ -3127,7 +3136,7 @@ def _query_trends_db(conn, days):
                   MAX(quality_score) as max_q,
                   COUNT(*) as n
            FROM session_log
-           WHERE date >= ? AND quality_score IS NOT NULL AND quality_grade != '?'
+           WHERE date >= ? AND quality_score IS NOT NULL AND quality_grade != '?' """ + own + """
            GROUP BY date ORDER BY date""",
         (cutoff,),
     ).fetchall()
@@ -3207,7 +3216,7 @@ def _query_dashboard_population_metrics(conn, days):
                   SUM(CASE WHEN COALESCE(is_sidechain,0)=1 OR COALESCE(message_count,0)<20 THEN 1 ELSE 0 END) AS ineligible_n,
                   AVG(CASE WHEN COALESCE(is_sidechain,0)=0 AND COALESCE(message_count,0)>=20 THEN cache_hit_rate END) AS eligible_hit,
                   AVG(CASE WHEN COALESCE(is_sidechain,0)=1 OR COALESCE(message_count,0)<20 THEN cache_hit_rate END) AS ineligible_hit
-           FROM session_log WHERE rowid IN (SELECT id FROM session_activity WHERE date >= ?)""", (cutoff,)
+           FROM session_log WHERE rowid IN (SELECT id FROM session_activity WHERE date >= ?) """ + own_price_card.own_rows_sql(_measure_facade), (cutoff,)
     ).fetchone()
     return {
         "all_sessions": int(row["all_n"] or 0),
@@ -3227,6 +3236,8 @@ def _collect_trends_from_jsonl(days=None):
     complete history before slicing, including history replayed into a new file.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade._is_foreign_runtime():
+        return None  # its sessions come from its own adapter, never Claude transcripts
     conn = _measure_facade.sqlite3.connect(":memory:")
     conn.row_factory = _measure_facade.sqlite3.Row
     try:
@@ -3285,7 +3296,8 @@ def _collect_trends_from_jsonl(days=None):
                 "subagents_json": _measure_facade.json.dumps(parsed.get("subagents_used") or {}),
                 "tool_calls_json": _measure_facade.json.dumps(parsed.get("tool_calls") or {}),
                 "slug": parsed.get("slug"), "topic": parsed.get("topic"),
-                "quality_score": quality["score"], "quality_grade": quality["grade"],
+                "quality_score": quality["score"] if quality.get("measured") else None,
+                "quality_grade": quality["grade"],
                 "is_sidechain": int(bool(parsed.get("is_sidechain"))), "transcript_mtime": mtime,
             }
             conn.execute("INSERT INTO session_log (" + ",".join(values) + ") VALUES ("
@@ -3483,7 +3495,7 @@ def usage_trends(days=None, as_json=None):
         if len(skill_sessions) > 15:
             print(f"    ... and {len(skill_sessions) - 15} more")
     else:
-        print(f"  No skill invocations found in {session_count} sessions.")
+        print("  Skill use is not counted for Codex." if _measure_facade.detect_runtime() == "codex" else f"  No skill invocations found in {session_count} sessions.")
 
     if never_used:
         approx_overhead = len(never_used) * _measure_facade.TOKENS_PER_SKILL_APPROX
@@ -3592,6 +3604,9 @@ def _realized_savings_buckets(conn, cutoff, session_uuid=None, by_day=None):
         conn, [r[6] for r in ce_rows
                if not _measure_facade._compression_known_model(r[5])],
         [r[7] for r in ce_rows if not _measure_facade._compression_known_model(r[5])])
+    ce_dated_usd = dated_cards.grouped_usd(
+        _measure_facade, conn, _measure_facade._counted_table(conn, "compression_events"), cutoff,
+        [(r[0], r[1], *r[5:8]) for r in ce_rows], ce_session_rates, bucket_day=bool(by_day))
     deltas, _rt, _ut = _measure_facade._session_model_reprice(
         conn, cutoff, session_uuid=session_uuid, by_day=True)
 
@@ -3616,7 +3631,7 @@ def _realized_savings_buckets(conn, cutoff, session_uuid=None, by_day=None):
         entry["events"] += cnt or 0
         entry["tokens_saved"] += tokens_saved
         entry["cost_saved_usd"] = round(
-            entry["cost_saved_usd"] + round(tokens_saved * rate / 1_000_000, 6), 6)
+            entry["cost_saved_usd"] + round(ce_dated_usd.get((bucket, feature, model, s_uuid, sid), tokens_saved * rate / 1_000_000), 6), 6)
 
     out = {}
     for bucket in set(se_by_bucket) | set(ce_by_bucket):
@@ -3759,6 +3774,8 @@ def _status_bar_start_refresh(session_id):
     computing and removes it only while it still owns that token.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY") == "1":
+        return False  # a read-only viewer (the Hermes bar): no writer, so no migration; the cache is shown as is
     token = _measure_facade._status_bar_acquire_lock(session_id)
     if token is None:
         return False
@@ -3850,7 +3867,7 @@ def _status_bar_compactions(path, session_id=None):
                     continue
                 if isinstance(row, dict) and row.get("type") == "system" and row.get("subtype") == "compact_boundary":
                     count += 1
-        if memo is not None:
+        if memo is not None and _measure_facade.os.environ.get("TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY") != "1":
             try:
                 # Never written backwards: a slower reader that ended earlier leaves a newer memo alone.
                 try:
@@ -4103,10 +4120,8 @@ def status_bar_payload(session_id, transcript=None, sync=None):
     _measure_facade = _compat.facade()
     sid = _measure_facade.sanitize_session_id(session_id)
     session_note = None
-    # --session may carry a pasted truncated id. A <6-char id
-    # sanitizes to "unknown"; a longer prefix finds no exact transcript.
-    # Resolve a UNIQUE prefix to the real session; when it matches zero or
-    # many, say so in savings_reason instead of degrading silently.
+    # --session may carry a truncated id (<6 chars sanitizes to "unknown").
+    # A UNIQUE prefix resolves; zero or many say so in savings_reason.
     prefix = _measure_facade.re.sub(r"[^a-zA-Z0-9_-]", "", str(session_id or ""))
     try:
         path = _measure_facade.Path(transcript) if transcript else (
@@ -4117,7 +4132,8 @@ def status_bar_payload(session_id, transcript=None, sync=None):
         matches = _measure_facade._session_id_prefix_matches(prefix)
         if len(matches) == 1:
             path = matches[0]
-            sid = matches[0].stem
+            codex = _measure_facade._use_codex_session_adapter(matches[0])
+            sid = _measure_facade.codex_session._safe_session_id(path.stem) if codex else path.stem
         elif len(matches) > 1:
             session_note = ("session id prefix '%s' is ambiguous "
                             "(%d sessions match)" % (prefix, len(matches)))
@@ -4152,7 +4168,8 @@ def status_bar_payload(session_id, transcript=None, sync=None):
             out["last_request_epoch"], out["cache_lifetime"], session_model = (
                 _measure_facade._status_bar_transcript_state(path))
             out["cache_model"] = session_model
-            out["compactions"] = _measure_facade._status_bar_compactions(path, sid)
+            codex = _measure_facade._use_codex_session_adapter(path)
+            out["compactions"] = codex_quality.count_compactions(path) if codex else _measure_facade._status_bar_compactions(path, sid)
         # The native prompt_cache object (v2.1.251+) is authoritative for the
         # cache countdown/cold state when statusline.js bridged it recently;
         # the transcript-derived lifetime stays as the fallback.

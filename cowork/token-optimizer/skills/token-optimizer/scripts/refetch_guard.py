@@ -182,9 +182,11 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
         return None, 0
 
 
-def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_tokens: int) -> None:
+def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_tokens: int,
+                       denial: str = "") -> None:
     """Record a blocked re-fetch as a savings event — a denied duplicate is real tokens
-    saved (the model would have re-pulled the full result).
+    saved (the model would have re-pulled the preview, or the full result on a host
+    that ignored the replacement; see _measure/refetch_credit.py).
 
     Lazy import + fail-open: the common allow path never pays for the SQLite dependency,
     and a logging failure can never turn into a wedged tool call. (Headline-savings
@@ -194,7 +196,13 @@ def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_
     if saved_tokens <= 0:
         return
     try:
-        from archive_result import _log_savings_event
+        from archive_result import TRENDS_DB, CODE_CHARS_PER_TOKEN, _log_savings_event
+        from _measure.refetch_credit import credit
+        entry = resolve_snapshot_dir() / "tool-archive" / sanitize_sid(session_id) / f"{archived_id}.json"
+        saved_tokens = credit(TRENDS_DB, session_id, archived_id, entry, saved_tokens, CODE_CHARS_PER_TOKEN,
+                              len(denial))
+        if saved_tokens <= 0:
+            return
         _log_savings_event(
             "tool_archive_refetch_block",
             saved_tokens,
@@ -228,14 +236,15 @@ def refetch_guard() -> None:
         _emit()  # no prior identical call — allow.
         return
 
-    _log_refetch_block(session_id, tool_name, archived_id, saved_tokens)
-    _debug(f"denied re-fetch of {tool_name}; redirecting to expand {archived_id}")
     reason = (
         f"Token Optimizer: this exact {tool_name} call already ran and its full result is "
         f"archived on disk (id {archived_id}) — re-fetching would re-inflate context with data "
         f"you already have. Do NOT call {tool_name} again. Read the saved result by running this "
         f"in Bash:\n    {expand_command(archived_id)}"
     )
+    # The denial goes back into the conversation, so the credit is net of it.
+    _log_refetch_block(session_id, tool_name, archived_id, saved_tokens, reason)
+    _debug(f"denied re-fetch of {tool_name}; redirecting to expand {archived_id}")
     _emit(permission_decision="deny", reason=reason)
 
 

@@ -25,6 +25,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import type { TrendsStore } from "../storage/trends.js";
+import { redact } from "../util/redact.js";
 
 // ---------------------------------------------------------------------------
 // 1. Resume-intent detection
@@ -451,7 +452,8 @@ export function buildLeanResumeContext(
   cwd: string = "",
 ): string {
   const dateStr = new Date(cp.created_at * 1000).toISOString().slice(0, 10);
-  const shortId = safeScalar(sessionId, 8).slice(0, 8);
+  // Redact BEFORE the cut: an 8-char prefix of a token matches no pattern.
+  const shortId = safeScalar(redact(sessionId), 8).slice(0, 8);
 
   const header = [
     `[Token Optimizer] Cold-resume-lean reconstruction (session ${shortId}, ${dateStr}):`,
@@ -466,12 +468,15 @@ export function buildLeanResumeContext(
     const parsed = JSON.parse(cp.active_files ?? "[]");
     if (Array.isArray(parsed)) activeFiles = parsed.filter((p) => typeof p === "string");
   } catch { /* ignore */ }
+  // Older versions stored raw text. Redact before any cut; a throw withholds the whole block.
+  activeFiles = activeFiles.map(redact);
 
   let decisions: string[] = [];
   try {
     const parsed = JSON.parse(cp.decisions ?? "[]");
     if (Array.isArray(parsed)) decisions = parsed.filter((d) => typeof d === "string");
   } catch { /* ignore */ }
+  decisions = decisions.map(redact);
 
   // Per-item relevance filter. Filter FIRST, then slice. Disclosure
   // counts = filter drops ONLY, never slice truncation. Kept items pass through
@@ -488,7 +493,7 @@ export function buildLeanResumeContext(
   // Terminate at the next "## " heading OR end of input. JS has no \z; the old regex used
   // it as a literal "z", truncating the summary at its first "z" (amazing -> "ama") or failing
   // outright when no trailing heading existed. $(?![\s\S]) is a true end-of-string assertion.
-  const topicMatch = cp.content.match(/^## Topic Summary\s*\n([\s\S]*?)(?:^##|$(?![\s\S]))/m);
+  const topicMatch = redact(cp.content).match(/^## Topic Summary\s*\n([\s\S]*?)(?:^##|$(?![\s\S]))/m);
   if (topicMatch) {
     topicSummary = safeScalar(topicMatch[1].trim(), 200);
   }

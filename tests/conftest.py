@@ -65,6 +65,14 @@ _HOST_AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "COPILOT_", "CURSOR_", "AI_AGENT
 if os.environ.get("TO_TEST_KEEP_HOST_ENV", "") not in ("1", "true", "yes"):
     for _key in [k for k in os.environ if k.upper().startswith(_HOST_AGENT_ENV_PREFIXES)]:
         os.environ.pop(_key, None)
+    for _key in ("TOKEN_OPTIMIZER_RUNTIME", "TOKEN_OPTIMIZER_ANTIGRAVITY_HOME"):
+        os.environ.pop(_key, None)
+# The runtime matrix (TO_TEST_RUNTIME=codex|antigravity|...) is the one explicit
+# way to run the suite as another runtime: an ambient TOKEN_OPTIMIZER_RUNTIME from
+# an agent shell is stripped above, so without this a "codex" run silently ran
+# as Claude.
+if os.environ.get("TO_TEST_RUNTIME"):
+    os.environ["TOKEN_OPTIMIZER_RUNTIME"] = os.environ["TO_TEST_RUNTIME"]
 
 # Real-home protection (see tests/_home_guard.py). This MUST run at conftest
 # import, before any test module imports a product script that caches
@@ -256,10 +264,16 @@ def _file_weights(items):
     """Seconds per file from tests/shard_weights.json when known, else a
     per-test estimate, so a new file still lands somewhere sensible."""
     known = {}
-    try:
-        known = json.loads((Path(__file__).parent / "shard_weights.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pass
+    here = Path(__file__).parent
+    # Windows runs some files several times slower (and skips others), so it has
+    # its own measured times; one blended table left its slices 2.9-5.5 min apart.
+    names = ["shard_weights_windows.json", "shard_weights.json"] if os.name == "nt" else ["shard_weights.json"]
+    for name in names:
+        try:
+            known = json.loads((here / name).read_text(encoding="utf-8"))
+            break
+        except (OSError, ValueError):
+            continue
     counts = {}
     for item in items:
         f = item.nodeid.split("::", 1)[0]
@@ -326,6 +340,7 @@ _RUNTIME_ENV_KEYS = (
     "COPILOT_HOME",
     "CODEX_HOME",
     "HERMES_HOME",
+    "TOKEN_OPTIMIZER_ANTIGRAVITY_HOME",
     # Data-dir override: a leaked temp dir silently redirects later tests'
     # settings and snapshot reads (test_parity_5138_behavioral leaked it).
     "TOKEN_OPTIMIZER_SNAPSHOT_DIR",
@@ -368,6 +383,10 @@ def _restore_runtime_env():
     saved = {k: os.environ.get(k) for k in _RUNTIME_ENV_KEYS + _SANITIZED_ENV_KEYS}
     for key in _SANITIZED_ENV_KEYS:
         os.environ.pop(key, None)
+    # Host runtime variables are stripped once at conftest import, so leaving the
+    # override unset here exercises the same auto-detection production uses; its
+    # documented default is the Claude path. detect_runtime is cached, so clear it
+    # after every environment change.
     _clear_runtime_cache()
     yield
     for key, value in saved.items():
@@ -453,6 +472,25 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         terminalreporter.write_line(line)
 
 
+# Per-file run time, written when TO_SHARD_TIMES names a file. CI uploads one per
+# cell and scripts/refresh_shard_weights.py folds them into tests/shard_weights.json,
+# so the slices stay balanced as files are added (unweighed files skew the split).
+_FILE_SECONDS = {}
+
+
+def pytest_runtest_logreport(report):
+    if os.environ.get("TO_SHARD_TIMES"):
+        f = report.nodeid.split("::", 1)[0]
+        _FILE_SECONDS[f] = _FILE_SECONDS.get(f, 0.0) + report.duration
+
+
+def _write_shard_times():
+    out = os.environ.get("TO_SHARD_TIMES")
+    if out and _FILE_SECONDS:
+        data = {f: round(t, 2) for f, t in sorted(_FILE_SECONDS.items())}
+        Path(out).write_text(json.dumps(data, indent=0) + "\n", encoding="utf-8")
+
+
 def pytest_sessionfinish(session, exitstatus):
     """Fail the run for a tree mutation even if every test itself passed.
 
@@ -461,6 +499,7 @@ def pytest_sessionfinish(session, exitstatus):
     This hook is the backstop: any tracked-file write fails the session, whatever
     was selected and in whatever order it ran.
     """
+    _write_shard_times()
     if mutations_since_session_start() and exitstatus == 0:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     # Real-home touches outside any test (import/collection time) have no test
@@ -490,6 +529,71 @@ def trusted_python(tmp_path_factory, monkeypatch):
     _os.chmod(d, 0o755)
     monkeypatch.setenv("TOKEN_OPTIMIZER_PYTHON", str(f))
     return Path(f)
+
+
+def _build_pinned_python(root: Path) -> Path:
+    """A real CPython install in a folder this fixture owns: the interpreter
+    bytes copied into root/bin (0755, ours), its stdlib (and libpython, for
+    shared builds) linked in under root/lib, so getpath finds root as the
+    prefix. Not a venv: a venv made FROM it symlinks to root/bin, which the
+    gate trusts, so venv tests still run a real interpreter end to end."""
+    import shutil
+    import sysconfig
+    base = Path(os.path.realpath(getattr(sys, "_base_executable", "") or sys.executable))
+    stdlib = Path(sysconfig.get_path("stdlib"))  # the base install's, even from a venv
+    (root / "bin").mkdir(parents=True)
+    (root / "lib").mkdir()
+    binary = root / "bin" / base.name
+    shutil.copyfile(base, binary)
+    binary.chmod(0o755)
+    (root / "lib" / stdlib.name).symlink_to(stdlib, target_is_directory=True)
+    libdir = sysconfig.get_config_var("LIBDIR") or str(Path(sys.base_prefix) / "lib")
+    for lib in Path(libdir).glob("libpython*"):
+        (root / "lib" / lib.name).symlink_to(lib)
+    for d in (root / "bin", root / "lib", root):
+        d.chmod(0o755)
+    return binary
+
+
+@pytest.fixture(scope="session")
+def pinned_real_python(tmp_path_factory) -> Path:
+    """One gate-trusted REAL interpreter for the whole run.
+
+    Hosted CI (setup-python's hostedtoolcache) runs pytest from a world-writable
+    bin folder, which py_trust correctly refuses. Tests that need the doctor to
+    pick and run "the interpreter running this doctor" pin this one instead of
+    weakening or monkeypatching the gate. On Windows the gate only needs a real
+    file, so sys.executable is already that interpreter."""
+    if os.name == "nt" or not hasattr(os, "geteuid"):
+        return Path(sys.executable)
+    scripts = str(REPO / "skills" / "token-optimizer" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from py_trust import py_exec_trust_reason
+    root = tmp_path_factory.mktemp("pinned-python")
+    binary = _build_pinned_python(root / "install")
+    probe = [str(binary), "-I", "-c", "import sys; print(sys.prefix)"]
+    out = subprocess.run(probe, capture_output=True, text=True)
+    if out.returncode != 0 or os.path.realpath(out.stdout.strip()) != os.path.realpath(root / "install"):
+        # Layout getpath does not honour (e.g. a macOS framework build): fall
+        # back to a --copies venv in a folder we own, still a real interpreter.
+        venv = root / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--copies", "--without-pip", str(venv)],
+                       check=True, capture_output=True)
+        binary = venv / "bin" / "python3"
+        binary.chmod(0o755)
+        binary.parent.chmod(0o755)
+    why = py_exec_trust_reason(str(binary))
+    assert why is None, f"pinned interpreter refused by the real gate: {why}"
+    assert subprocess.run([str(binary), "-I", "-c", "import json"]).returncode == 0
+    return binary
+
+
+@pytest.fixture()
+def pinned_sys_executable(pinned_real_python, monkeypatch) -> Path:
+    """sys.executable IS the pinned interpreter for this test (restored after)."""
+    monkeypatch.setattr(sys, "executable", str(pinned_real_python))
+    return pinned_real_python
 
 
 _DEVIN_TEST_FILES = {

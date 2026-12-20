@@ -327,6 +327,47 @@ def test_bridge_selftest_ok_after_install(doctor, tmp_path):
     assert check["status"] == "ok", check["detail"]
 
 
+def test_plugin_hooks_check_accepts_windows_install_without_pre_tool_use(doctor, tmp_path, monkeypatch):
+    """A Windows install registers no PreToolUse hook; that must not FAIL."""
+    _install(doctor, tmp_path)
+    hooks = tmp_path / "config" / "plugins" / "token-optimizer" / "hooks.json"
+    cfg = json.loads(hooks.read_text(encoding="utf-8"))
+    cfg["token-optimizer"].pop("PreToolUse")
+    hooks.write_text(json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setattr(doctor, "_is_windows", lambda: True, raising=False)
+    checks = [c for c in doctor.run_checks() if c["name"] == "plugin hooks"]
+    assert checks and checks[0]["status"] == "ok", checks
+
+
+def test_plugin_hooks_check_warns_when_windows_install_still_has_pre_tool_use(doctor, tmp_path, monkeypatch):
+    """Issue #350: a pre-fix Windows install keeps working but is flagged so a
+    reinstall removes the stale PreToolUse registration."""
+    monkeypatch.setattr(doctor, "_is_windows", lambda: False, raising=False)
+    _install(doctor, tmp_path)
+    monkeypatch.setattr(doctor, "_is_windows", lambda: True, raising=False)
+    monkeypatch.setattr(doctor, "_bridge_selftest_check", lambda: {
+        "status": "ok", "name": "bridge self-test", "detail": "not under test",
+    })
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python3.12"))
+    checks = [c for c in doctor.run_checks() if c["name"] == "plugin hooks"]
+    assert checks and checks[0]["status"] == "warn", checks
+    hint = checks[0].get("hint", "")
+    assert "antigravity-install" in hint, checks
+    command = hint.split("`", 2)[1]
+    assert command.split()[0] == "python3.12", hint
+
+
+def test_plugin_hooks_check_still_requires_pre_tool_use_on_posix(doctor, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "_is_windows", lambda: False, raising=False)
+    _install(doctor, tmp_path)
+    hooks = tmp_path / "config" / "plugins" / "token-optimizer" / "hooks.json"
+    cfg = json.loads(hooks.read_text(encoding="utf-8"))
+    cfg["token-optimizer"].pop("PreToolUse")
+    hooks.write_text(json.dumps(cfg), encoding="utf-8")
+    checks = [c for c in doctor.run_checks() if c["name"] == "plugin hooks"]
+    assert checks and checks[0]["status"] == "fail", checks
+
+
 def test_bridge_selftest_fails_on_broken_payload(doctor, tmp_path, monkeypatch):
     """A stale payload (bridge crashes on start) must surface as fail, not ok."""
     _install(doctor, tmp_path)
@@ -334,6 +375,16 @@ def test_bridge_selftest_fails_on_broken_payload(doctor, tmp_path, monkeypatch):
     bridge.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
     check = doctor._bridge_selftest_check()
     assert check["status"] == "fail"
+
+
+def test_bridge_selftest_fails_when_reply_has_no_decision(doctor, tmp_path):
+    """A bare {} is valid JSON but agy reads it as deny (issue #350)."""
+    _install(doctor, tmp_path)
+    bridge = tmp_path / "config" / "plugins" / "token-optimizer" / "antigravity_hook_bridge.py"
+    bridge.write_text("import sys\nsys.stdout.write('{}')\n", encoding="utf-8")
+    check = doctor._bridge_selftest_check()
+    assert check["status"] == "fail"
+    assert "decision" in check["detail"]
 
 
 @pytest.fixture(autouse=True)

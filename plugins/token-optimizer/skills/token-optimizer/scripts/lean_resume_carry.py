@@ -15,11 +15,12 @@ weakness and is disclosed in every payload.
 """
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from _measure import lean_resume_threshold
+from _measure import lean_resume_threshold, run_memo
 
 _EVENT_TYPE = "resume_lean"
 _TURN_CAP = 20000
@@ -103,7 +104,7 @@ def _transcript_for(sid, m):
         pass
     try:
         base = m.CLAUDE_DIR / "projects"
-        candidates = list(base.glob("*/" + sid + ".jsonl")) if base.exists() else []
+        candidates = run_memo.project_transcripts(base, sid) if base.exists() else []
         return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
     except (OSError, PermissionError):
         return None
@@ -211,11 +212,11 @@ def _resolver(m):
     return resolve
 
 
-def _card_for(m, model, prompt_tokens, tier_data, fallback_key):
+def _card_for(m, model, prompt_tokens, tier_data, fallback_key, when):
     card = None
     try:
         if model:
-            card = m._counted_exact_card(model, tier_data, prompt_tokens)
+            card = m._counted_exact_card(model, tier_data, prompt_tokens, when)
     except Exception:
         card = None
     if card is None and fallback_key:
@@ -271,8 +272,8 @@ def _score_event(row, m, tier_data):
     out["stopped_by"] = stopped_by or "eof"
     fallback_key = row.get("model")
     cost = 0.0
-    for _dt, model, ctx in turns:
-        card = _card_for(m, model, ctx, tier_data, fallback_key)
+    for dt, model, ctx in turns:
+        card = _card_for(m, model, ctx, tier_data, fallback_key, dt)
         cost += avoided * _cache_read_rate(card) / 1_000_000.0
     out["turns"] = len(turns)
     out["carry_tokens"] = avoided * len(turns)
@@ -466,10 +467,10 @@ def _score_verified_event(row, m, tier_data, compactions=None):
         return result
     from _measure import counted_pricing_v5
     key = counted_pricing_v5.resume_rate_key(row.get('detail'))
-    old_card = m._counted_exact_card(old_latest[1], tier_data, old_latest[2]) if old_latest and old_latest[1] else None
+    old_card = m._counted_exact_card(old_latest[1], tier_data, old_latest[2], ev) if old_latest and old_latest[1] else None
     if not key or not old_card or not isinstance(old_card.get(key), (int, float)):
         return result
-    cards = [m._counted_exact_card(model, tier_data, ctx) if model else None for _dt, model, ctx in turns]
+    cards = [m._counted_exact_card(model, tier_data, ctx, dt) if model else None for dt, model, ctx in turns]
     if any(not card or not isinstance(card.get('cache_read'), (int, float)) for card in cards):
         return result
     try:
@@ -484,6 +485,28 @@ def _score_verified_event(row, m, tier_data, compactions=None):
                   weighted_turns=round(sum(weights), 4), compactions_above=survival.above,
                   stopped_by=stopped, threshold_source=source)
     return result
+
+
+def _run_score(row, m, tier_data, compactions):
+    """_score_verified_event, once per unchanged row and transcripts in a report command."""
+    paths = run_memo.memo('lean_paths', (row.get('session_uuid'), row.get('session_id'), row.get('detail')),
+                          lambda: _score_paths(row, m))
+    signs = tuple(run_memo.signature(p) if p else None for p in paths)
+    when = _event_dt(m, row.get('timestamp'))
+    if None in signs or when is None:
+        return _score_verified_event(row, m, tier_data, compactions)
+    from _measure import compaction_survival
+    # The scorer reads only the compactions in the window before its own event.
+    seen = compaction_survival.for_event(compactions, when, 0).sizes
+    key = (tuple(sorted((k, repr(v)) for k, v in row.items())), signs, repr(tier_data), tuple(seen))
+    return copy.deepcopy(run_memo.memo('lean_score', key, lambda: _score_verified_event(row, m, tier_data, compactions)))
+
+
+def _score_paths(row, m):
+    import re
+    target = _sid_for(row, m)
+    match = re.search(r'(?:^|\s)receiver=([0-9a-fA-F-]{36})(?:\s|$)', row.get('detail') or '')
+    return tuple(_transcript_for(sid, m) if sid else None for sid in (target, match and match.group(1)))
 
 
 def verified_summary(days=30, since=None, db_path=None):
@@ -508,7 +531,7 @@ def verified_summary(days=30, since=None, db_path=None):
             if not receiver:
                 continue
             row = dict(row, detail=(row.get('detail') or '') + ' receiver=' + receiver)
-        score = _score_verified_event(row, m, tier_data, compactions)
+        score = _run_score(row, m, tier_data, compactions)
         if not score['eligible']:
             continue
         out['events'] += 1

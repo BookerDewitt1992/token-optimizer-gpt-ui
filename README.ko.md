@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/cuts%20context%20waste-3fb950" alt="컨텍스트 낭비 절감">
   <img src="https://img.shields.io/badge/survives%20compaction-checkpoint%20%2B%20restore-58a6ff" alt="압축 생존">
-  <img src="https://img.shields.io/badge/saves%20real%20%24-every%20session-2ea043" alt="매 세션 실제 달러 절감">
+  <img src="https://img.shields.io/badge/savings-API--equivalent%20value-2ea043" alt="절감액은 API 환산 가치로 표시">
   <img src="https://img.shields.io/badge/live%20dashboard-tokens%20%2B%20%24%20%2B%20turns-8B5CF6?logo=chartdotjs&logoColor=white" alt="실시간 대시보드">
   <img src="https://img.shields.io/badge/context%20quality-live%20score-blue" alt="실시간 컨텍스트 품질 점수">
   <img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="테스트 통과">
@@ -51,7 +51,7 @@
 
 Token Optimizer는 AI 코딩 보조 도구가 낭비하는 토큰을 줄이고, 세션과 압축(compaction) 사이에서 작업을 살려두며, 모든 달러가 어디에 쓰였는지 실시간 대시보드로 보여줍니다. **대부분은 자동으로 실행됩니다. 설치하고 감사를 한 번 실행하면, 나머지는 훅(hook)이 처리합니다.**
 
-**왜 그냥 Headroom이나 RTK를 쓰지 않나요?** 둘 다 명령 출력을 압축하는데, 이는 컨텍스트의 15~25%만 다룹니다. Token Optimizer는 그 부분과 나머지 75%까지 다룹니다: 부풀려진 설정, 사용하지 않는 스킬, 오래된 메모리, 압축 손실, 모델 잘못된 라우팅, 행동적 낭비. 모든 절감은 캐시에 안전하고 측정됩니다. 대시보드는 매 세션 후 자동으로 갱신됩니다.
+**왜 그냥 Headroom이나 RTK를 쓰지 않나요?** 둘 다 명령 출력을 압축하는데, 이는 컨텍스트의 15~25%만 다룹니다. Token Optimizer는 그 부분과 나머지 75%까지 다룹니다: 부풀려진 설정, 사용하지 않는 스킬, 오래된 메모리, 압축 손실, 모델 잘못된 라우팅, 행동적 낭비. 절감은 캐시에 안전하며 대상 세션에서 API 환산 달러로 집계됩니다. 정액제에서는 환급이 아니라 사용 한도 절감입니다. 일부 행은 추정치이며 그렇게 표시됩니다. 대시보드는 매 세션 후 자동으로 갱신됩니다.
 
 <p align="center">
   <a href="https://alexgreensh.github.io/token-optimizer/platforms/claude-code/"><img src="skills/token-optimizer/assets/platforms/claude-code.svg" width="96" alt="Claude Code"></a>
@@ -78,7 +78,7 @@ Devin은 로드맵의 다음 순서입니다.
 - 🗄️ **세션 연속성(Session Continuity)**: 세션 간 힌트, 콜드 리줌, 체크포인트 점수
 - 📦 **능동 압축(Active Compression)**: 9가지 기능, 모두 기본 켜짐 (델타 diff, 스켈레톤, bash/검색 압축, 간결 출력 넛지, 품질 넛지, 루프 감지, 활동 모드, 결정 추출)
 - 📊 **품질 점수(Quality Scoring)**: 7개 신호, 실시간, S~F 등급
-- 🗃️ **세션 데이터베이스(Session Database)**: SQLite, 15개 테이블, 전체 감사 추적, 네트워크 없음
+- 🗃️ **세션 데이터베이스(Session Database)**: SQLite, 15개 테이블, 전체 감사 추적, 텔레메트리 없음
 - 🔍 **점진적 공개(Progressive Disclosure)**: 큰 출력은 보관되고, 요청 시 펼침
 - 🧠 **컨텍스트 인텔 요약(Context Intel Digest)**: 압축 후 재읽기 없는 재정위치
 - 🔀 **모델 라우팅 넛지(Model Routing Nudges)**: 작업에 맞는 티어로 안내
@@ -258,10 +258,10 @@ RTK와 Boost는 첫 번째 표면에 도달합니다. Headroom은 첫 번째와 
 | 캐시 안전 | 🟢 기존 컨텍스트 접두사 수정 안 함 | 🟡 프록시 모드가 진행 중 재작성 | 🟢 사전 셸만 | 🟢 사전 셸만 | 🟡 MCP 오버헤드 | 🟢 |
 | 기준선 컨텍스트 오버헤드 없음 | 🟢 외부 프로세스, 컨텍스트 주입 없음 | 🔴 지시 주입 | 🟢 셸 수준만 | 🟢 셸 수준만 | 🔴 MCP 서버 오버헤드 | 🟢 네이티브 |
 | 런타임 의존성 없음 | 🟢 순수 표준 라이브러리 (Python/TypeScript) | 🟡 Python + Rust + 선택적 모델 | 🟢 단일 Rust 바이너리 | 🟢 단일 바이너리 | 🟡 SQLite 어댑터 필요 | 🟢 N/A |
-| 텔레메트리 없음 | 🟢 기계 밖으로 아무것도 나가지 않음 | 🟡 `HEADROOM_TELEMETRY` 옵트인, 기본 꺼짐 | 🟡 옵트인 | 🔴 호출된 명령, 명령 인자, 종료 코드, 지속 시간, CI 속성, IP 수집 | 🟡 다양함 | 🟢 |
+| 텔레메트리 없음 | 🟢 텔레메트리 없음, 로컬 측정 | 🟡 `HEADROOM_TELEMETRY` 옵트인, 기본 꺼짐 | 🟡 옵트인 | 🔴 호출된 명령, 명령 인자, 종료 코드, 지속 시간, CI 속성, IP 수집 | 🟡 다양함 | 🟢 |
 | 멀티 플랫폼 | 🟢 Claude Code, VS Code, Codex, OpenClaw, OpenCode, Hermes, Copilot, Cursor | 🟢 Claude Code, Cursor, Codex, Aider, Copilot | 🟢 15개 통합 | 🟡 Cursor, Claude Code, Copilot, Codex CLI | 🟢 17개 통합 | 🔴 Claude Code만 |
 | 작업별 모델 및 노력 조언 | 🟢 `route`가 돈 쓰기 전에 작업 크기 측정 | — | — | — | — | — |
-| 킵 웜(Keep-Warm) (캐시 TTL 갱신) | 🟢 캐시 만료 전 옵트인 핑, 트립와이어 자동 꺼짐 | 🔴 | 🔴 | — | 🔴 | 🔴 |
+| 킵 웜(Keep-Warm) (캐시 TTL 갱신) | 🟢 알림 후 24시간 예산 안에서 기본 켜짐, 트립와이어 자동 꺼짐 | 🔴 | 🔴 | — | 🔴 | 🔴 |
 | 엔드투엔드 작업 결과 벤치마크 | 🔴 출력 토큰 A/B만 | — | — | 🟢 벤더가 동일한 통과율과 ~12% 낮은 비용으로 Terminal-Bench 2.0 보고 | — | N/A |
 | 서명 및 체크섬 검증 설치 | 🟢 릴리스마다 `CHECKSUMS.sha256`, 설치 시 검증, CI 강제 | — | — | 🔴 설치 관리자가 체크섬이나 서명 모두 검증 안 함 | — | N/A |
 
@@ -404,7 +404,7 @@ python3 measure.py compression-stats --days 30
 
 ## 세션 데이터베이스
 
-Token Optimizer가 하는 모든 것은 두 개의 로컬 SQLite 데이터베이스로 뒷받침됩니다. 기계 밖으로 아무것도 나가지 않습니다. 네트워크 호출 없음.
+Token Optimizer가 측정하는 모든 데이터는 사용자 기계의 두 로컬 SQLite 데이터베이스에 있습니다. 텔레메트리를 보내지 않습니다.
 
 <p align="center">
   <img src="skills/token-optimizer/assets/session-database-flow.svg" alt="세션 데이터베이스 흐름: 도구 호출이 압축, 보관, SQLite에 기록, 검색 가능" width="900">
@@ -504,7 +504,7 @@ Token Optimizer는 **간결 출력 넛지**로 이를 자동으로 처리합니�
 
 품질 점수는 두 가지를 추적합니다: **자원 건강**(저하 절벽에 얼마나 가까운지)과 **세션 효율**(토큰이 유용한 일을 하고 있는지). S에서 F까지의 등급이 분류를 즉시 만듭니다.
 
-컨텍스트가 차오르면, 품질이 떨어집니다. MRCR이 256K와 1M 컨텍스트 사이에서 93%에서 76%로 떨어집니다. 창이 차오르면 AI가 측정 가능하게 둔해집니다. 품질 점수는 그것이 언제 일어나는지 정확히 보여줍니다.
+이 점수는 리소스 압박 지표입니다. 컨텍스트 채움, 낭비, 압축을 읽으며 개별 답변의 정확도를 재지 않습니다. 별도 워크로드의 긴 컨텍스트 벤치마크가 압박이 중요한 이유를 보여줍니다: MRCR이 256K와 1M 사이에서 93%에서 76%로 떨어집니다. 점수는 세션이 그 범위로 향하고 있음을 보여줍니다.
 
 ![실제 세션 품질 분석](skills/token-optimizer/assets/quality-example.svg)
 
@@ -574,12 +574,12 @@ python3 measure.py setup-quality-bar --uninstall
 
 ### 낭비 감지기
 
-11개 자동 감지기가 세션 패턴을 분석:
+12개 감지기: 세션 레지스트리(`detectors/registry.py`)의 10개와, 콘텐츠가 도착하는 곳에서 실행되는 별도 검사 2개(Read 훅의 PDF 수집, 감사의 웹 검색)입니다.
 
 | 감지기 | 잡는 것 |
 |---|---|
-| PDF/바이너리 섭취 | 컨텍스트를 소비하는 큰 파일 |
-| 웹 검색 오버헤드 | 컨텍스트에 너무 많은 웹 결과 덤핑 |
+| PDF/바이너리 섭취 (별도 검사) | 컨텍스트를 소비하는 큰 파일 |
+| 웹 검색 오버헤드 (별도 검사) | 컨텍스트에 너무 많은 웹 결과 덤핑 |
 | 재시도 처닝 | 오류와 함께 같은 도구 3회 이상 재시도 |
 | 도구 캐스케이드 | 3회 이상 연속 도구 오류 |
 | 루핑 | 반복된 유사 메시지 |
@@ -589,15 +589,16 @@ python3 measure.py setup-quality-bar --uninstall
 | 낭비적 사고 | 작은 편집에 출력의 2배 이상 확장 사고 |
 | 출력 낭비 | 간단한 작업에 장황한 응답 |
 | 캐시 불안정 | 프롬프트 캐시를 깨는 CLAUDE.md 패턴 |
+| Bash 응답 | `!bash` 또는 슬래시 명령 출력마다 생기는 모델 응답(`respondToBashCommands`) |
 
 ### 킵 웜(Keep-Warm)
 
-API 청구 세션을 위한 옵트인 기능. 프롬프트 캐시 항목이 만료되기 직전에 작은 캐시 읽기 핑을 발행하여 TTL을 갱신. 재개 시 지불할 1.25-2배 재작성 대비 접두사의 ~0.1배 비용. 핑이 비용을 스스로 지불하지 못하면 트립와이어 자동 꺼짐.
+Claude Code에서는 기본으로 켜져 있습니다. API 과금에서는 24시간 롤링 예산이 $3.00(올릴 수 있음)이며 핑마다 미리 확인합니다. 진행 중인 응답이 예산을 넘을 수 있고, 그 뒤 자동 핑은 24시간 멈춥니다. 구독에서는 달러가 아니라 플랜 한도를 사용합니다. 직접 켠 경우가 아니라면, 시작 시 한 줄 알림을 보여주기 전에는 핑을 보내지 않습니다. 핑은 플랜 한도 또는 API 크레딧을 사용합니다. 프롬프트 캐시 항목이 만료되기 직전에 작은 캐시 읽기 핑을 발행하여 TTL을 갱신. 재개 시 지불할 1.25-2배 재작성 대비 접두사의 ~0.1배 비용. 핑이 비용을 스스로 지불하지 못하면 트립와이어 자동 꺼짐.
 
 ```bash
-python3 measure.py keepwarm-enable          # 옵트인 (API 청구만)
+python3 measure.py keepwarm-decide set budget 3   # 24시간 예산(달러), 0은 끔
 python3 measure.py keepwarm-report            # 순 절감, 지출, 트립와이어 상태
-python3 measure.py keepwarm-disable           # 언제든 옵트아웃
+python3 measure.py keepwarm-decide set off        # 언제든 끄기
 ```
 
 ### 플릿 감사자
@@ -620,7 +621,7 @@ python3 measure.py inject-routing              # 주입
 <details>
 <summary><b>🔒 컨텍스트 품질을 저하시킬 수 있나요?</b></summary>
 
-아니요. 구조적 최적화는 진정으로 사용하지 않는 컴포넌트만 제거합니다. 능동 압축 제어는 단일 명령이나 환경 변수로 비활성화할 수 있습니다. 품질 점수 시스템이 저하를 실시간으로 추적합니다.
+아니요. 구조적 최적화는 진정으로 사용하지 않는 컴포넌트만 제거합니다. 능동 압축 제어는 단일 명령이나 환경 변수로 비활성화할 수 있습니다. 품질 점수가 컨텍스트 압박을 실시간으로 추적합니다.
 
 </details>
 
@@ -634,14 +635,14 @@ python3 measure.py inject-routing              # 주입
 <details>
 <summary><b>📡 어디론가 데이터를 보내나요?</b></summary>
 
-분석 없음, 텔레메트리 엔드포인트 없음, 제품 데이터가 기계 밖으로 나가지 않음. 측정 이벤트는 사용자가 소유한 로컬 SQLite 행. 네트워크 호출 없음.
+분석 없음, 텔레메트리 엔드포인트 없음, 제품 데이터가 기계 밖으로 나가지 않음. 측정 이벤트는 사용자가 소유한 로컬 SQLite 행. 킵 웜 핑은 켜져 있을 때 호스트가 모델 제공자에게 보내는 일반 요청입니다.
 
 </details>
 
 <details>
 <summary><b>⚠️ 세션을 해칠 수 있나요?</b></summary>
 
-아니요. 모든 훅은 실패 시 열림(fail-open) 설계로 비차단입니다. Token Optimizer 스크립트가 오류나면, 명령이 정상적으로 실행됩니다.
+아니요. 훅은 실패 시 열림(fail-open)입니다. Token Optimizer 스크립트가 오류나면, 명령이 정상적으로 실행됩니다. 설계상 대체가 하나 있습니다. 변경되지 않은 파일을 다시 읽으면 전체 파일 대신 구조 요약이 반환될 수 있습니다. `TOKEN_OPTIMIZER_READ_CACHE_MODE=shadow`로 끌 수 있습니다.
 
 </details>
 

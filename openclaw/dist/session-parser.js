@@ -1,11 +1,11 @@
 "use strict";
 /**
- * OpenClaw session JSONL parser.
+ * OpenClaw session parser.
  *
- * Reads ~/.openclaw/agents/{agentId}/sessions/{sessionId}.jsonl
- * and normalizes into AgentRun objects.
+ * Parses session transcript lines (from either storage generation; see
+ * session-sources.ts) into AgentRun objects.
  *
- * OpenClaw JSONL differences from Claude Code:
+ * OpenClaw record differences from Claude Code:
  * - Token fields: inputTokens, outputTokens, totalTokens (no cache breakdown)
  * - Agent-scoped: sessions live under agent directories
  * - No subagent nesting (agents are top-level)
@@ -50,12 +50,14 @@ exports.findSessionFiles = findSessionFiles;
 exports.extractTopic = extractTopic;
 exports.topicUserText = topicUserText;
 exports.parseSession = parseSession;
+exports.parseSessionLines = parseSessionLines;
 exports.scanAllSessions = scanAllSessions;
 exports.parseSessionTurns = parseSessionTurns;
 exports.extractCostlyPrompts = extractCostlyPrompts;
 exports.classifyCronRuns = classifyCronRuns;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const session_sources_1 = require("./session-sources");
 const pricing_1 = require("./pricing");
 const HOME = process.env.HOME ?? process.env.USERPROFILE ?? "";
 const OPENCLAW_DIRS = [
@@ -299,17 +301,12 @@ function normalizedType(record) {
  * - normalizedType() reconciles both; token data lives under message.usage
  */
 function parseSession(filePath, agentName, openclawDir) {
-    let content;
-    try {
-        const stat = fs.statSync(filePath);
-        if (stat.size > 50 * 1024 * 1024)
-            return null; // Skip files >50MB to prevent OOM
-        content = fs.readFileSync(filePath, "utf-8");
-    }
-    catch {
+    const source = (0, session_sources_1.sessionSourceFromRef)(filePath);
+    if (!source)
         return null;
-    }
-    const lines = content.split("\n");
+    return (0, session_sources_1.parseSessionSource)(source, agentName, openclawDir);
+}
+function parseSessionLines(lines, sessionId, sourcePath, agentName, openclawDir) {
     let totalInput = 0;
     let totalOutput = 0;
     let totalCacheRead = 0;
@@ -414,7 +411,7 @@ function parseSession(filePath, agentName, openclawDir) {
                         cacheWrite,
                         cacheWrite1h,
                         cacheWrite5m,
-                        model: modelId,
+                        model: modelId, at: typeof record.timestamp === "string" ? record.timestamp : null,
                     });
                 }
                 else {
@@ -445,7 +442,9 @@ function parseSession(filePath, agentName, openclawDir) {
     }
     if (messageCount === 0)
         return null;
+    let priceBasis;
     for (const usage of requestUsage.values()) {
+        const normalizedModel = (0, pricing_1.normalizeModelName)(usage.model) ?? usage.model;
         const bucket = modelTokenBuckets[usage.model] ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, cacheWrite5m: 0 };
         for (const key of ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h", "cacheWrite5m"])
             bucket[key] += usage[key];
@@ -455,9 +454,9 @@ function parseSession(filePath, agentName, openclawDir) {
         totalCacheWrite += usage.cacheWrite;
         totalCacheWrite1h += usage.cacheWrite1h;
         totalCacheWrite5m += usage.cacheWrite5m;
+        priceBasis ??= (0, pricing_1.unknownDayBasis)(usage.model || normalizedModel, openclawDir, usage.at);
         const current = modelUsage.get(usage.model) ?? 0;
         modelUsage.set(usage.model, current + usage.input + usage.output + usage.cacheRead + usage.cacheWrite);
-        const normalizedModel = (0, pricing_1.normalizeModelName)(usage.model) ?? usage.model;
         const callCost = (0, pricing_1.calculateCost)({
             input: usage.input,
             output: usage.output,
@@ -469,7 +468,7 @@ function parseSession(filePath, agentName, openclawDir) {
         usage.model || normalizedModel, openclawDir, {
             cacheWrite1hTokens: usage.cacheWrite1h,
             cacheWrite5mTokens: usage.cacheWrite5m,
-        });
+        }, usage.at);
         if (callCost > 0)
             pricedUsageSeen = true;
         exactCostUsd += callCost;
@@ -508,11 +507,11 @@ function parseSession(filePath, agentName, openclawDir) {
         : (0, pricing_1.calculateCost)(tokens, dominantModelRaw || model, openclawDir, {
             cacheWrite1hTokens: totalCacheWrite1h,
             cacheWrite5mTokens: totalCacheWrite5m,
-        });
+        }, firstTs);
     const topic = firstUserText ? extractTopic(firstUserText) : undefined;
     return {
         system: "openclaw",
-        sessionId: path.basename(filePath, ".jsonl"),
+        sessionId,
         agentName,
         project: agentName, // OpenClaw scopes by agent, not project
         timestamp: firstTs ?? new Date(),
@@ -526,9 +525,9 @@ function parseSession(filePath, agentName, openclawDir) {
         outcome,
         messageCount,
         toolsUsed: Array.from(toolsUsed).sort(),
-        sourcePath: filePath,
+        sourcePath,
         cacheWrite1hTokens: totalCacheWrite1h,
-        cacheWrite5mTokens: totalCacheWrite5m,
+        cacheWrite5mTokens: totalCacheWrite5m, ...(priceBasis ? { priceBasis } : {}),
         ...(topic ? { topic } : {}),
     };
 }
@@ -575,15 +574,16 @@ function loadSessionIndex(openclawDir, agentName) {
  */
 function scanAllSessions(openclawDir, days = 30) {
     const agents = listAgents(openclawDir);
+    const agentDbs = (0, session_sources_1.findAgentSqliteDatabases)(openclawDir);
     const allRuns = [];
     for (const agent of agents) {
         const sessionIndex = loadSessionIndex(openclawDir, agent);
-        const files = findSessionFiles(openclawDir, agent, days);
-        for (const { filePath, agentName, sessionId } of files) {
-            const run = parseSession(filePath, agentName, openclawDir);
+        const sources = (0, session_sources_1.findSessionSources)(openclawDir, agent, days, agentDbs);
+        for (const { source, agentName, sessionId } of sources) {
+            const run = (0, session_sources_1.parseSessionSource)(source, agentName, openclawDir);
             if (!run)
                 continue;
-            // If JSONL parsing yielded zero tokens, fall back to sessions.json
+            // If transcript parsing yielded zero tokens, fall back to sessions.json
             if (run.tokens.input === 0 && run.tokens.output === 0) {
                 const indexed = sessionIndex.get(sessionId);
                 if (indexed) {
@@ -592,7 +592,7 @@ function scanAllSessions(openclawDir, days = 30) {
                     run.costUsd = (0, pricing_1.calculateCost)(run.tokens, run.model, openclawDir, {
                         cacheWrite1hTokens: run.cacheWrite1hTokens ?? 0,
                         cacheWrite5mTokens: run.cacheWrite5mTokens ?? 0,
-                    });
+                    }, run.timestamp);
                 }
             }
             allRuns.push(run);
@@ -613,17 +613,10 @@ function scanAllSessions(openclawDir, days = 30) {
  * Malformed JSONL lines are silently skipped.
  */
 function parseSessionTurns(filePath, openclawDir) {
-    let content;
-    try {
-        const stat = fs.statSync(filePath);
-        if (stat.size > 50 * 1024 * 1024)
-            return []; // Skip files >50MB to prevent OOM
-        content = fs.readFileSync(filePath, "utf-8");
-    }
-    catch {
+    const lines = (0, session_sources_1.readLinesFromRef)(filePath);
+    if (!lines)
         return [];
-    }
-    return parseSessionTurnsFromLines(content.split("\n"), openclawDir);
+    return parseSessionTurnsFromLines(lines, openclawDir);
 }
 /**
  * Parse per-turn data from already-split JSONL lines.
@@ -766,7 +759,7 @@ function parseSessionTurnsFromLines(lines, openclawDir) {
         const costUsd = (0, pricing_1.calculateCost)(tokens, modelRaw || model, openclawDir, {
             cacheWrite1hTokens: cacheWrite1h,
             cacheWrite5mTokens: cacheWrite5m,
-        });
+        }, nextAssistant.timestamp ?? current.timestamp);
         turns.push({
             turnIndex: turnIndex++,
             role: "assistant",
@@ -813,17 +806,9 @@ function extractCostlyPrompts(filePath, topN = 5, openclawDir) {
     // once inside parseSessionTurns and once here to walk for user text. Reusing the
     // lines also makes the turn-index pairing immune to the file changing between
     // two separate reads.)
-    let content;
-    try {
-        const stat = fs.statSync(filePath);
-        if (stat.size > 50 * 1024 * 1024)
-            return [];
-        content = fs.readFileSync(filePath, "utf-8");
-    }
-    catch {
+    const lines = (0, session_sources_1.readLinesFromRef)(filePath);
+    if (!lines)
         return [];
-    }
-    const lines = content.split("\n");
     // Get per-turn token/cost data, walking in document order so we can pair each
     // user message with the matching turn by turnIndex.
     const turns = parseSessionTurnsFromLines(lines, openclawDir);

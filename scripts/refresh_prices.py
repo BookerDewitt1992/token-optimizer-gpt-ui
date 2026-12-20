@@ -66,8 +66,18 @@ CLAUDE_FAMILY_REPRESENTATIVE = {
 # rates, so old transcripts still price correctly. A live source always wins.
 RETIRED_CLAUDE_CARDS = {
     "opus_3": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75, "cache_write_1h": 30.0},
+    # Retired 2026-02-19 (platform.claude.com/docs/en/about-claude/model-deprecations).
+    "haiku_3_5": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0, "cache_write_1h": 1.6},
     "haiku_3": {"input": 0.25, "output": 1.25, "cache_read": 0.03, "cache_write": 0.3, "cache_write_1h": 0.5},
 }
+# Models whose feed rates are not on the provider's official page yet. Held out
+# of the table until a human verifies them, so the daily run cannot ship them.
+# gemini-omni-1.2-flash: no cached rate on the official page (checked 2026-12-01).
+HELD_MODELS = {"gemini": {"gemini-omni-1.2-flash"}}
+# Prices that step on a date, so usage before it keeps the old card. Both models
+# are listed at 2/10/0.1 "through November 30, 2026" (ai.google.dev pricing).
+DATED_CARDS = {key: [{"before": "2026-12-01", "card": {"input": 2.0, "output": 10.0, "cache_read": 0.1}}]
+               for key in ("gemini-4-argon", "gemini-4-carbon")}
 CLAUDE_ID_RE = re.compile(r"^claude-(fable|mythos|opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?$")
 OPENAI_EXCLUDE_RE = re.compile(
     r"audio|realtime|transcribe|tts|image|search|container|computer-use|^ft:|embedding|moderation|dall-e|whisper")
@@ -298,9 +308,22 @@ def build(feed: dict, official_md: str | None) -> tuple[dict, list[str]]:
         "openai_long_context": dict(sorted(openai_lc.items())),
         "gemini": dict(sorted(gemini.items())),
         "gemini_long_context": dict(sorted(gemini_lc.items())),
+        "dated": DATED_CARDS,
     }
+    notes += drop_held(doc)
     notes += drop_bad_cards(doc)
     return doc, notes
+
+
+def drop_held(doc: dict) -> list[str]:
+    """Drop held models from their section and from every long-context tier of it."""
+    notes = []
+    for section, names in HELD_MODELS.items():
+        for key in [k for k in doc if k == section or k.startswith(f"{section}_long_context")]:
+            for name in sorted(names & set(doc[key])):
+                del doc[key][name]
+                notes.append(f"held {key}.{name}: not verified against the official page")
+    return notes
 
 
 def drop_bad_cards(doc: dict) -> list[str]:
@@ -326,13 +349,13 @@ def validate(doc: dict) -> list[str]:
             errors.append(f"section {section} has fewer than 3 models; refusing to ship a gutted table")
     for section in ("anthropic", "anthropic_long_context", "openai", "openai_long_context", "gemini", "gemini_long_context"):
         for key, card in (doc.get(section) or {}).items():
-            if not re.match(r"^[a-z0-9][a-z0-9._-]{0,63}$", key):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", key):
                 errors.append(f"{section}.{key}: unsafe key")
             for field in ("input", "output"):
                 if field not in card:
                     errors.append(f"{section}.{key}: missing {field}")
             for field, value in card.items():
-                if not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= MAX_RATE:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= MAX_RATE:
                     errors.append(f"{section}.{key}.{field}={value!r} out of range")
     for family in CLAUDE_FAMILY_REPRESENTATIVE:
         if family not in doc["anthropic"]:
@@ -364,6 +387,60 @@ def guard(old: dict | None, new: dict) -> list[str]:
                 ratio = after / before
                 if ratio > GUARD_RATIO or ratio < 1 / GUARD_RATIO:
                     alarms.append(f"{section}.{key}.{field}: {before} -> {after}")
+    return alarms
+
+
+def history_alarms(old: dict | None, new: dict, today: str | None = None) -> list[str]:
+    """Changes that would reprice usage already recorded, so a human must approve.
+
+    A shipped dated step may never change or go. A current card that changes needs
+    a new dated step carrying the old card up to its verified effective day, else
+    every past request on it is repriced. The feeds give no effective day, so an
+    undated change always goes to review. A new step ships unreviewed only as that
+    record of a change made in the same patch: it carries the card that was current,
+    it comes after every shipped step, and its day is after `today` (UTC), so no
+    recorded request (today's included) moves to another card. Any other new step,
+    one dated today or earlier, or one added while the current card stays as it
+    was, goes to review."""
+    if not old:
+        return []
+    today = today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    alarms = []
+    old_dated, new_dated = old.get("dated") or {}, new.get("dated") or {}
+    for key, steps in old_dated.items():
+        for step in steps:
+            if step not in new_dated.get(key, []):
+                alarms.append(f"dated.{key}: shipped step before {step.get('before')} changed or removed")
+    recorded = set()  # keys whose changed current card is kept by a valid new step
+    for key, steps in new_dated.items():
+        shipped = old_dated.get(key, [])
+        last = max((s.get("before") or "" for s in shipped), default="")
+        for step in steps:
+            if step in shipped:
+                continue
+            before = step.get("before")
+            was = next((s for s in ("openai", "gemini") if key in (old.get(s) or {})), None)
+            current = (old.get(was) or {}).get(key) if was else None
+            changed = was is not None and (new.get(was) or {}).get(key) not in (None, current)
+            if not (isinstance(before, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", before)) or before <= today:
+                alarms.append(f"dated.{key}: new step before {before} is not after today ({today}); "
+                              "recorded usage would be repriced")
+            elif not changed or step.get("card") != current:
+                alarms.append(f"dated.{key}: new step before {before} does not record a change of the "
+                              "current card in this patch; recorded usage could be repriced")
+            elif before <= last:
+                alarms.append(f"dated.{key}: new step before {before} is not after the shipped steps")
+            else:
+                recorded.add(key)
+    for section in ("anthropic", "anthropic_long_context", "openai", "openai_long_context", "gemini", "gemini_long_context"):
+        for key, before in (old.get(section) or {}).items():
+            after = (new.get(section) or {}).get(key)
+            if after is None or after == before:
+                continue  # a removal is guard()'s alarm
+            kept = "long_context" not in section and section != "anthropic" and key in recorded
+            if not kept:
+                alarms.append(f"{section}.{key}: current card changed with no verified effective day; "
+                              "past usage would be repriced")
     return alarms
 
 
@@ -417,7 +494,13 @@ def render_ts(doc: dict) -> str:
         "(input + cache reads + cache writes).\n"
         "export const GENERATED_ANTHROPIC_LONG_CONTEXT_PRICING: Record<string, ModelPricing> = {\n"
         f"{table(('anthropic_long_context',))}\n"
-        "};\n"
+        "};\n\n"
+        "// Cards in force before a dated price step, by usage day (UTC).\n"
+        "export const GENERATED_DATED_PRICING: Record<string, { before: string; card: ModelPricing }[]> = {\n"
+        + "".join(f"  {json.dumps(k)}: [" + ", ".join(
+            f"{{ before: {json.dumps(s['before'])}, card: {per_token(s['card'])} }}" for s in steps) + "],\n"
+            for k, steps in doc["dated"].items())
+        + "};\n"
     )
 
 
@@ -466,7 +549,7 @@ def main(argv=None) -> int:
         print(f"ERROR: could not read the current {PRICES_JSON.name}: {exc}", file=sys.stderr)
         return 1
     changes = diff_lines(old, doc)
-    alarms = guard(old, doc)
+    alarms = guard(old, doc) + history_alarms(old, doc)
     doc["generated_at"] = (old or {}).get("generated_at") if not changes and old else \
         datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -474,7 +557,8 @@ def main(argv=None) -> int:
     summary += [f"- {n}" for n in notes] or ["- sources read cleanly"]
     summary += ["", f"## {len(changes)} change(s)", ""] + [f"- {c}" for c in changes]
     if alarms:
-        summary += ["", "## Needs review (moved beyond 2x or removed)", ""] + [f"- {a}" for a in alarms]
+        summary += ["", "## Needs review (moved beyond 2x, removed, or repricing past usage)", ""] + [
+            f"- {a}" for a in alarms]
     text = "\n".join(summary) + "\n"
     print(text)
     if args.summary:

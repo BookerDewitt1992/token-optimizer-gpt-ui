@@ -65,9 +65,6 @@ except Exception:  # pragma: no cover - fail-open if shared estimator missing
 _ARCHIVE_THRESHOLD = 4096       # chars: only archive results >= this size
 _ARCHIVE_PREVIEW_SIZE = 1500    # chars: preview included in replacement output
 _ARCHIVE_MAX_SIZE = 5_242_880   # 5MB: truncate responses beyond this
-# Read this far past the cap when redacting, so a secret that straddles the cap
-# is whole when the redactor sees it (the cut is applied after redaction).
-_ARCHIVE_CAP_REDACT_OVERSHOOT = 4096
 _STDIN_MAX_BYTES = _ARCHIVE_MAX_SIZE + 262_144  # 5MB response plus JSON overhead
 _ARCHIVE_RETENTION_HOURS_DEFAULT = 24
 _ARCHIVE_RETENTION_MAX_FILES_DEFAULT = 1000
@@ -97,13 +94,13 @@ RECLAIM_SWEEP_STALE_SECONDS = 300.0
 
 # WS4: Agent/Task result progressive disclosure — shipped MEASURE-ONLY.
 #
-# A head+tail+pointer treatment WOULD save ~74% of the agent-result pool, but the
-# 2026-06-11 history backfill measured a 39.1% harm proxy: in 39% of cases the
+# A head+tail+pointer treatment WOULD save most of the agent-result pool, but the
+# history backfill's harm proxy failed the gate: too often the
 # parent's NEXT assistant turn quotes (>=20-char verbatim) text from the
 # would-be-elided MIDDLE. Sub-agents put their findings in the middle (head =
 # preamble, tail = usage/continuation block), so an active replacement would lose
-# content the parent needs. Per the configured exception rule the DATA decides: 39.1%
-# >> the 15% gate, so this ships measure-only. We log the would-be saving as an
+# content the parent needs. Per the configured exception rule the DATA decides: far
+# above the 15% gate, so this ships measure-only. We log the would-be saving as an
 # OPPORTUNITY-tier event (never the realized headline) so the dashboard shows the
 # pool + the harm number; the full result is archived for `expand` either way.
 # Re-evaluate active only if a middle-preserving treatment lands a sub-15% proxy.
@@ -1165,7 +1162,7 @@ def _log_agent_result_opportunity(tool_response: str, session_id: str | None) ->
             command_pattern="agent",
             tier="opportunity",
             verified=False,
-            quality_preserved=False,  # 39.1% harm proxy: a skeleton WOULD elide value
+            quality_preserved=False,  # harm proxy over the gate: a skeleton WOULD elide value
             detail=f"would-be head+tail; harm_proxy={_AGENT_RESULT_HARM_PCT}%",
             original_tokens=orig_tokens,
             compressed_tokens=would_be_tokens,
@@ -1477,26 +1474,10 @@ def archive_result(quiet: bool = False) -> None:
     raw_tool_use_id = tool_use_id
     tool_use_id = _safe_archive_key(tool_use_id)
     if tool_use_id != raw_tool_use_id and not quiet:
-        print(f"[Tool Archive] tool_use_id {raw_tool_use_id!r} has unsafe "
-              f"characters; archived under key {tool_use_id}", file=sys.stderr)
+        print(f"[Tool Archive] tool_use_id has unsafe characters; archived under key {tool_use_id}", file=sys.stderr)
 
     now = datetime.now(timezone.utc)
     truncated = original_char_count > _ARCHIVE_MAX_SIZE
-
-    if truncated:
-        # Redact a window that reaches past the cap BEFORE cutting at it: a
-        # secret straddling the cap is otherwise a prefix no pattern
-        # recognises. If the redactor refuses, fall back to the plain cut; the
-        # redaction below then raises the same way and skips the write.
-        try:
-            tool_response = _redact_credentials(
-                tool_response[:_ARCHIVE_MAX_SIZE + _ARCHIVE_CAP_REDACT_OVERSHOOT]
-            )[:_ARCHIVE_MAX_SIZE]
-        except Exception:
-            tool_response = tool_response[:_ARCHIVE_MAX_SIZE]
-        tool_response += (
-            f"\n\n[TRUNCATED at 5MB. Original size: {original_char_count} chars]"
-        )
 
     char_count = _ARCHIVE_MAX_SIZE if truncated else original_char_count
     token_est = int(char_count / CODE_CHARS_PER_TOKEN)
@@ -1537,16 +1518,24 @@ def archive_result(quiet: bool = False) -> None:
             meta["tool_use_id_raw"] = "<untrusted>"
 
     # Redact credential patterns before writing to disk.
-    # Performed on the (possibly truncated) response so no plaintext secrets
-    # ever reach the archive file, even transiently.
+    # Performed on the WHOLE response (stdin bounds it), so no secret can straddle
+    # the 5MB cut made after it. Nothing useful in the part kept: the host result
+    # stays, with no archive, no replacement and no savings credit.
     try:
+        import path_privacy
         safe_response = _redact_credentials(tool_response)
+        if not path_privacy.keeps_content(safe_response): return
+        if truncated:
+            safe_response = tool_response = (
+                safe_response[:_ARCHIVE_MAX_SIZE] + f"\n\n[TRUNCATED at 5MB. Original size: {original_char_count} chars]")
     except Exception as exc:
         # A configured-but-broken custom pattern file means redaction cannot
         # be trusted to cover the user's own secret shapes — fail CLOSED: skip
         # the archive write entirely and let the output pass through in memory.
         if RedactionConfigError is None or not isinstance(exc, RedactionConfigError):
-            raise
+            if not truncated:
+                raise
+            return
         if not quiet:
             print(f"[Tool Archive] {exc}; result not archived.", file=sys.stderr)
         if pop_redaction_warning is not None:

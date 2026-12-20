@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, install_baseline, baseline_provenance, own_price_card, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control
+from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, routing_credit, run_memo, install_spend
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -14,7 +14,7 @@ def _counted_event_utc(ts):
 def _counted_walk_transcript(path, collect_markers=None):
     """Parent-transcript walk for the counted engine; see counted_subagents.walk.
     Returns (turns, compacts, markers); never raises."""
-    return _compat.facade()._counted_subagents.walk(_compat.facade(), path, collect_markers)
+    return counted_subagents.run_walk(_compat.facade(), path, collect_markers)
 
 def _claude_image_tokens(width, height):
     """Image input tokens on Claude: about width*height/750, after the API
@@ -122,8 +122,8 @@ def _counted_media_net_tokens(results, used, ev_dt, detail):
     return (net, "media_image_net") if net > 0 else (0, "media_image_net")
 
 
-def _counted_exact_card(model, tier_data, prompt_tokens=None):
-    """Resolve a supported id or dated/provider alias, never a nearby family."""
+def _counted_exact_card(model, tier_data, prompt_tokens=None, as_of=None):
+    """Resolve a supported id or dated/provider alias, never a nearby family; a dated card by `as_of` (dated_cards)."""
     _measure_facade = _compat.facade()
     if not isinstance(model, str) or not model:
         return None
@@ -138,7 +138,7 @@ def _counted_exact_card(model, tier_data, prompt_tokens=None):
                 return None
             if prompt_tokens > threshold:
                 return long_table[key]
-        return table[key]
+        return dated_cards.card_on(_measure_facade, key, table[key], as_of)
     for table, long_table, threshold in (
             (_measure_facade.OPENAI_MODEL_PRICING, _measure_facade.OPENAI_LONG_CONTEXT_PRICING, _measure_facade.OPENAI_LONG_CONTEXT_INPUT_THRESHOLD),
             (_measure_facade.GEMINI_MODEL_PRICING, _measure_facade.GEMINI_LONG_CONTEXT_PRICING, _measure_facade.GEMINI_LONG_CONTEXT_INPUT_THRESHOLD)):
@@ -190,8 +190,8 @@ def _counted_coverage_totals(out):
     out["reread_pricing_note"] = _measure_facade._counted_pricing_note(out, reread_only=True)
     floor_events = int(out.get("oneshot_floor_events", 0))
     out["oneshot_floor_note"] = (
-        f"{floor_events:,} initial removals ({int(out.get('oneshot_floor_tokens', 0)):,} tokens) are "
-        "priced at the input rate, a minimum: their billed token class is not on record."
+        f"{savings_story.n(floor_events, 'initial removal')} ({savings_story.n(out.get('oneshot_floor_tokens'), 'token')}) {'is' if floor_events == 1 else 'are'} "
+        f"priced at the input rate, a minimum: {'its' if floor_events == 1 else 'their'} billed token class is not on record."
         if floor_events else "")
     return out
 
@@ -210,14 +210,14 @@ def _counted_pricing_note(out, reread_only=None):
                          f"({credit:,} credits, {debit:,} debits)")
     legacy = int(out.get("legacy_unverified_events", 0))
     if legacy:
-        parts.append(f"{legacy:,} historical events have unverifiable prices")
+        parts.append(f"{savings_story.n(legacy, 'historical event has', 'historical events have')} unverifiable prices")
     unmeasured = int(out.get("unmeasured_events", 0))
     if unmeasured:
         credit = int(out.get("unmeasured_removed_credit_tokens", 0))
         debit = int(out.get("unmeasured_removed_debit_tokens", 0))
-        parts.append(f"{unmeasured:,} removal events lack usable transcript evidence "
+        parts.append(f"{savings_story.n(unmeasured, 'removal event lacks', 'removal events lack')} usable transcript evidence "
                      f"({credit:,} known removed tokens, {debit:,} re-expanded tokens); "
-                     "their repeat-read counts are unavailable")
+                     f"{'its repeat-read count is' if unmeasured == 1 else 'their repeat-read counts are'} unavailable")
     text = "Priced subtotal only: " + "; ".join(parts) + ". The complete net dollar value is unavailable." if parts else ""
     mix_tokens = int(out.get("reread_session_mix_priced_tokens", 0))
     if mix_tokens:
@@ -278,7 +278,7 @@ def _counted_score_detail(turns, compacts, ev_dt, tokens, tier_data, oneshot_flo
         out["observed"] = True
         kind = "oneshot" if i == first else "reread"
         card = _measure_facade._counted_exact_card(turns[i][1], tier_data,
-                                   turns[i][2] if len(turns[i]) > 2 else None)
+                                   turns[i][2] if len(turns[i]) > 2 else None, turns[i][0])
         basis = None
         if kind == "oneshot":
             cache_class = turns[i][3] if len(turns[i]) > 3 else None
@@ -336,7 +336,7 @@ def _counted_window_summary(conn, window_start, window_end):
         coverage = dict.fromkeys(_measure_facade._COUNTED_COVERAGE_KEYS, 0)
         missing = dict(unmeasured_events=0, unmeasured_removed_tokens=0,
                        unmeasured_removed_credit_tokens=0, unmeasured_removed_debit_tokens=0)
-        candidates, direct = counted_orphans.window_events(_measure_facade, conn, _measure_facade._counted_candidate_events(conn)); scopes = {}
+        candidates, direct = counted_orphans.window_events(_measure_facade, conn, run_memo.candidate_events(_measure_facade, conn)); scopes = {}
         for _key, session_uuid, ts, tokens, _logged_cost, _model in candidates:
             ev_dt = _measure_facade._counted_event_utc(ts)
             if ev_dt is None or ev_dt < start or ev_dt > end:
@@ -398,7 +398,7 @@ def _counted_candidate_events(conn):
     ce_excl = ",".join("?" for _ in _measure_facade._COUNTED_CE_EXCLUDED_FEATURES)
     rows = conn.execute(
         "SELECT 'se:'||id, session_uuid, timestamp, "
-        "  CASE WHEN event_type='tool_archive_reexpand' THEN -tokens_saved "
+        "  CASE WHEN event_type IN ('tool_archive_reexpand','delta_read_reread') THEN -tokens_saved "
         "       ELSE tokens_saved END, cost_saved_usd, model "
         "FROM " + _measure_facade._counted_table(conn, "savings_events") + " "
         "WHERE event_type IN (" + se_types + ") AND timestamp >= ? "
@@ -439,7 +439,7 @@ def _counted_session_path(conn, session_uuid):
     try:
         base = _measure_facade.CLAUDE_DIR / "projects"
         if base.exists():
-            cands = list(base.glob(f"*/{session_uuid}.jsonl"))
+            cands = run_memo.project_transcripts(base, session_uuid)
             if cands:
                 return max(cands, key=lambda p: ((_measure_facade := _compat.facade()), p.stat().st_mtime)[1])
     except (OSError, PermissionError):
@@ -756,6 +756,9 @@ def _counted_marker_backfill(conn, max_files=None,
     evidence; unavailable history retains its coverage and refresh status."""
     _measure_facade = _compat.facade()
     stats = {"files_scanned": 0, "rows_written": 0, "done": False}
+    # These are Claude Code's transcripts: no other runtime's ledger may book them.
+    if _measure_facade.detect_runtime() != "claude":
+        return {**stats, "done": True}
     try:
         _measure_facade._reprice_counted_rows_once(conn)
         stored = _measure_facade._counted_stored_rows(conn)
@@ -923,7 +926,7 @@ def _counted_backfill_all(conn, quiet=None):
     return upgrade_drain_control.counted_backfill_all(_compat.facade(), conn, quiet)
 
 
-def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=None):
+def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=None, day=None):
     """[(cache_read_tokens, usd_per_mtok or None)] for one stored session.
 
     `rate_key` picks the card rate (cache_read by default, input for the
@@ -934,7 +937,7 @@ def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=Non
     request, has no rate here and its share stays unpriced. None when the
     session has no usable per-model record."""
     _measure_facade = _compat.facade()
-    memo_key = (session_uuid, rate_key)
+    memo_key = (session_uuid, rate_key, day)
     if memo_key in memo:
         return memo[memo_key]
     mix = None
@@ -946,8 +949,10 @@ def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=Non
     except (_measure_facade.sqlite3.Error, TypeError, ValueError):
         breakdown = None
     if isinstance(breakdown, dict):
+        if day is None and any(dated_cards.steps(_measure_facade, name) for name in breakdown):
+            memo["price_basis"] = dated_cards.UNKNOWN_DAY_BASIS
         mix = _measure_facade._counted_pricing_v5.session_cache_mix_terms(
-            breakdown, lambda model: _measure_facade._counted_exact_card(model, tier_data), rate_key)
+            breakdown, lambda model: _measure_facade._counted_exact_card(model, tier_data, None, day), rate_key)
     memo[memo_key] = mix
     return mix
 
@@ -989,10 +994,11 @@ def _counted_rollup_rows(rows, conn=None, mix_memo=None, *, for_close=False):
                 out[key] += detail[key]
         else:
             out["legacy_unverified_events"] += 1
-            mix = (_measure_facade._counted_session_cache_mix(conn, row.get("session_uuid"), tier_data, mix_memo)
+            day = dated_cards.ledger_day(row)
+            mix = (_measure_facade._counted_session_cache_mix(conn, row.get("session_uuid"), tier_data, mix_memo, day=day)
                    if conn is not None and rereads else None)
             input_mix = (_measure_facade._counted_session_cache_mix(conn, row.get("session_uuid"), tier_data,
-                                                    mix_memo, rate_key="input")
+                                                    mix_memo, rate_key="input", day=day)
                          if conn is not None and tokens else None)
             for kind, amount, terms in (("oneshot", tokens, input_mix), ("reread", rereads, mix)):
                 if terms:
@@ -1012,6 +1018,7 @@ def _counted_rollup_rows(rows, conn=None, mix_memo=None, *, for_close=False):
                 or (row["source"] == "mk" and not current)):
             out["estimated_magnitude_events"] += 1
         out["refresh_incomplete_events"] += bool(detail.get("refresh_incomplete"))
+    if mix_memo.get("price_basis"): out["price_basis"] = mix_memo["price_basis"]
     if for_close:
         # Persist the unrounded daily amount. The lifetime sum rounds once.
         out["total_usd"] = out["oneshot_usd"] + out["reread_usd"]
@@ -1197,7 +1204,7 @@ def _dashboard_savings_data(days=None, include_billing_mode=None, fail_open=None
         savings_data["cost_per_message_trend"] = []
     savings_data["skill_listing_budget"] = structural_report.skill_listing_budget(days or 30)
     try:
-        savings_data["since_install"] = _measure_facade._savings_since_install()
+        savings_data.update(routing_credit.with_note(_measure_facade._savings_since_install(), savings_data, days))
     except Exception:
         pass
     try:
@@ -1310,29 +1317,18 @@ def _net_realized_savings(rows, reprice_deltas):
         bash["tokens_saved"] = -int(bash.get("tokens_saved") or 0)
         bash["cost_saved_usd"] = -float(bash.get("cost_saved_usd") or 0)
 
-    # B6: net tool-archive re-expansions out of the tool_archive credit. A
-    # re-popped result didn't stay collapsed, so its eager credit is reversed
-    # even if the result is negative. tool_archive_reexpand is a DEBIT, never its own savings
-    # line, so it is removed from by_category and its spurious positive
-    # contribution backed out of the totals. The remaining tool_archive figure
-    # IS the measured progressive-disclosure win (collapsed and stayed so).
-    reexpand = by_category.pop("tool_archive_reexpand", None)
-    if reexpand:
-        r_tok = int(reexpand.get("tokens_saved", 0) or 0)
-        r_cost = float(reexpand.get("cost_saved_usd", 0.0) or 0.0)
-        r_events = int(reexpand.get("events", 0) or 0)
-        ta = by_category.setdefault("tool_archive", {"events": 0, "tokens_saved": 0, "cost_saved_usd": 0.0})
-        c_tok = int(ta["tokens_saved"]) if ta else 0
-        c_cost = float(ta["cost_saved_usd"]) if ta else 0.0
-        net_tok = c_tok - r_tok
-        net_cost = c_cost - r_cost
-        if ta:
-            ta["tokens_saved"] = net_tok
-            ta["cost_saved_usd"] = round(net_cost, 4)
-        # Back out the debit's own positive AND the reversed over-credit.
-        total_tokens += (net_tok - c_tok) - r_tok
-        total_cost += (net_cost - c_cost) - r_cost
-        total_events -= r_events  # re-expand rows are not savings events
+    # B6: net positive-magnitude debits out of their credit lines. A re-popped
+    # archive result or post-delta full re-read didn't stay avoided, so its eager
+    # credit is reversed even if the result is negative. Debit rows are never
+    # savings lines or savings events of their own.
+    for debit_key, credit_key in (
+        ("tool_archive_reexpand", "tool_archive"),
+        ("delta_read_reread", "delta_read"),
+    ):
+        adj_tok, adj_cost, adj_events = limit_units.net_positive_debit(by_category, debit_key, credit_key)
+        total_tokens += adj_tok
+        total_cost += adj_cost
+        total_events += adj_events
 
     return (by_category, total_tokens, total_cost, total_events, popped,
             repriced_to_session_mix)
@@ -1356,7 +1352,9 @@ def _get_savings_summary(days=None, since=None):
             table = _measure_facade._counted_table(conn, "savings_events")
             event_expr = _measure_facade._counted_cap.reexpand_type() if "detail" in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")} else "event_type"
             rows = conn.execute(
-                "SELECT " + event_expr + ", COUNT(*) as cnt, SUM(tokens_saved) as tok, SUM(cost_saved_usd) as cost "
+                "SELECT " + event_expr + ", "
+                "SUM(CASE WHEN event_type = 'checkpoint_restore' AND COALESCE(tokens_saved, 0) <= 0 THEN 0 ELSE 1 END) as cnt, "
+                "SUM(tokens_saved) as tok, SUM(cost_saved_usd) as cost "
                 "FROM " + table + " WHERE timestamp >= ? GROUP BY 1 ORDER BY tok DESC",
                 (cutoff,),
             ).fetchall()
@@ -1368,7 +1366,7 @@ def _get_savings_summary(days=None, since=None):
                 conn, cutoff, unpriced_out=unpriced_reprice); reprice_deltas.pop("nudge_followed", None); reprice_deltas.pop("autocompact_window_estimated", None)
             tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
             resume_fix = _measure_facade._counted_pricing_v5.resume_lean_reprice(conn, _measure_facade._counted_table(conn, "savings_events"), cutoff,
-                                                lambda model: _measure_facade._counted_exact_card(model, tier_data))
+                                                lambda model, day: _measure_facade._counted_exact_card(model, tier_data, None, day))
         finally:
             conn.close()
 
@@ -1618,11 +1616,10 @@ def _session_cost_components(priced, row, tier):
     dominant-model estimate). Returns (models, tokens, cost_parts)."""
     _measure_facade = _compat.facade()
     buckets = {}
+    row_day = row["date"] if "date" in row.keys() else None
     if priced["has_daily"]:
-        for day_mb in priced["daily_usage"].values():
-            if isinstance(day_mb, dict):
-                _measure_facade._merge_daily_usage(buckets, {"_": day_mb})
-        buckets = buckets.get("_", {})
+        valid = frozenset(_measure_facade._activity_days(priced["daily_usage"]))
+        dated = [(day if day in valid else row_day, mb) for day, mb in priced["daily_usage"].items() if isinstance(mb, dict)]
     elif priced["breakdown"]:
         buckets = {m: p for m, p in priced["breakdown"].items() if isinstance(p, dict)}
     else:
@@ -1636,8 +1633,10 @@ def _session_cost_components(priced, row, tier):
             "output": int(row["output_tokens"] or 0)}}
     tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     parts = {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0}
-    models = []
-    for model, p in buckets.items():
+    if not priced["has_daily"]:
+        dated = [(row_day, buckets)]
+    by_model = {}
+    for day, model, p in [(d, m, p) for d, mb in dated for m, p in mb.items() if isinstance(p, dict)]:
         fi = int(p.get("fresh_input") or 0)
         out = int(p.get("output") or 0)
         cr = int(p.get("cache_read") or 0)
@@ -1645,17 +1644,19 @@ def _session_cost_components(priced, row, tier):
         has_split = "cache_create_1h" in p or "cache_create_5m" in p
         c1 = int(p.get("cache_create_1h") or 0) if has_split else None
         c5 = int(p.get("cache_create_5m") or 0) if has_split else None
-        c_in = _measure_facade._get_model_cost(model, fi, 0, 0, 0, tier=tier)
-        c_out = _measure_facade._get_model_cost(model, 0, out, 0, 0, tier=tier)
-        c_cr = _measure_facade._get_model_cost(model, 0, 0, cr, 0, tier=tier)
-        c_cw = _measure_facade._get_model_cost(model, 0, 0, 0, cc, tier=tier, cache_create_1h=c1, cache_create_5m=c5)
+        c_in = _measure_facade._get_model_cost(model, fi, 0, 0, 0, tier=tier, as_of=day)
+        c_out = _measure_facade._get_model_cost(model, 0, out, 0, 0, tier=tier, as_of=day)
+        c_cr = _measure_facade._get_model_cost(model, 0, 0, cr, 0, tier=tier, as_of=day)
+        c_cw = _measure_facade._get_model_cost(model, 0, 0, 0, cc, tier=tier, cache_create_1h=c1, cache_create_5m=c5, as_of=day)
         for k, v in (("input", fi), ("output", out), ("cache_read", cr), ("cache_write", cc)):
             tokens[k] += v
         for k, v in (("input", c_in), ("output", c_out), ("cache_read", c_cr), ("cache_write", c_cw)):
             parts[k] += v
-        models.append({"model": model, "priced": _measure_facade._is_priced_model(model, tier=tier),
-                       "tokens": fi + out + cr + cc,
-                       "cost_usd": round(c_in + c_out + c_cr + c_cw, 4)})
+        entry = by_model.setdefault(model, [0, 0.0])
+        entry[0] += fi + out + cr + cc
+        entry[1] += c_in + c_out + c_cr + c_cw
+    models = [{"model": m, "priced": _measure_facade._is_priced_model(m, tier=tier), "tokens": t, "cost_usd": round(c, 4)}
+              for m, (t, c) in by_model.items()]
     models.sort(key=lambda m: ((_measure_facade := _compat.facade()), (-m["cost_usd"], -m["tokens"]))[1])
     return models, tokens, parts
 
@@ -2202,16 +2203,20 @@ def _runway_saved_tokens(conn, cutoff, include_estimated=None):
             sql, (cutoff,))
         if include_estimated or event_type not in _measure_facade._RUNWAY_ESTIMATED_EVENT_TYPES}
     reexpanded = by_event.pop("tool_archive_reexpand", 0)
+    delta_reread = by_event.pop("delta_read_reread", 0)
     if "bash_archive_reexpand" in by_event: by_event["bash_archive_reexpand"] *= -1
     if reexpanded:
         by_event["tool_archive"] = by_event.get("tool_archive", 0) - reexpanded
+    if delta_reread:
+        by_event["delta_read"] = by_event.get("delta_read", 0) - delta_reread
     saved = sum(by_event.values())
     table = _measure_facade._counted_table(conn, "compression_events")
     if "feature" not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
         # An install old enough to log no feature name cannot be split by owner.
         return saved + int(conn.execute(
             _measure_facade._RUNWAY_COMPRESSED_TOTAL_SQL[table], (cutoff,)).fetchone()[0] or 0)
-    for feature, tokens in conn.execute(_measure_facade._RUNWAY_COMPRESSED_SQL[table], (cutoff,)):
+    compressed = limit_units.net_delta_reread_tokens(conn.execute(_measure_facade._RUNWAY_COMPRESSED_SQL[table], (cutoff,)))
+    for feature, tokens in compressed.items():
         if feature in _measure_facade._V5_COMPRESSION_CATEGORIES and feature not in by_event:
             saved += int(tokens or 0)
     return saved
@@ -2777,7 +2782,7 @@ def _unused_skill_overhead_tokens(days=None):
             conn = _measure_facade._init_trends_db()
             try:
                 rows = conn.execute(
-                    "SELECT DISTINCT skill FROM skill_daily WHERE date >= ? AND invocations > 0",
+                    "SELECT DISTINCT skill FROM " + own_price_card.own_table(_measure_facade, conn, "skill_daily") + " WHERE date >= ? AND invocations > 0",
                     (cutoff,),
                 ).fetchall()
             finally:
@@ -2857,19 +2862,19 @@ def _estimate_uncaptured_runtime(days=None, compression=None, savings=None):
         _measure_facade.ensure_activity_view(conn)
         try:
             # Quality filter removed (quality-filter audit 2026-08-29): the
-            # filter shrank session_count from 2983 to 449 on the real ledger,
-            # making per_session 6.6x too high. measured_tokens comes from
+            # filter shrinks session_count on ledgers with many short sessions,
+            # making per_session too high. measured_tokens comes from
             # unfiltered compression events, so the denominator must match.
             session_count = conn.execute(
                 "SELECT COUNT(DISTINCT id) FROM session_activity WHERE date >= ? "
-                "AND input_tokens IS NOT NULL "
+                "AND input_tokens IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade) +
                 "AND COALESCE(is_sidechain, 0) = 0",
                 (cutoff,),
             ).fetchone()[0] or 0
             rows = conn.execute(
                 "SELECT subagents_json FROM session_activity "
                 "WHERE date >= ? AND subagents_json IS NOT NULL AND subagents_json != '' "
-                "AND COALESCE(is_sidechain, 0) = 0",
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -3059,11 +3064,11 @@ def _estimate_contamination_exit_savings(days=None):
 def _estimate_handover_rerun_savings(days=None):
     """B7: avoided rework from session-continuity handover (tier 2, cohort-grounded).
 
-    Same empirical method as B4 applied to the continuity split: sessions that
-    resumed via a restored checkpoint (a checkpoint_restore savings event) vs
-    sessions that did not. The per-session rework signal (B1 stale-read waste) is
-    compared between cohorts; a lower figure for restored sessions is the rework a
-    handover avoided. Reported in the estimated tier with cohort sizes + a
+    Sessions that resumed via a restored checkpoint (a checkpoint_restore savings
+    event) vs sessions that did not, on the per-session rework signal (B1
+    stale-read waste). The two are compared within the same month and the signed
+    month gaps are pooled, so an era is not credited (see same_era); only the
+    total is floored at zero. Reported in the estimated tier with cohort sizes + a
     confidence label, gated behind a minimum sample, never summed into realized.
     Selection bias is possible (restored sessions may differ), so it is labelled
     estimated and shown alongside its sample sizes, not as a hard number. Never raises.
@@ -3083,31 +3088,30 @@ def _estimate_handover_rerun_savings(days=None):
                 (cutoff_dt.isoformat(),),
             ).fetchall()
             sl = conn.execute(
-                "SELECT jsonl_path, COALESCE(stale_waste_tokens,0) FROM session_log WHERE date >= ?",
+                "SELECT jsonl_path, COALESCE(stale_waste_tokens,0), date FROM session_log WHERE date >= ? " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff_dt.strftime("%Y-%m-%d"),),
             ).fetchall()
         finally:
             conn.close()
         restored_ids = {r[0] for r in restored if r[0]}
         waste_by_sid = {}
-        for path, waste in sl:
+        for path, waste, date in sl:
             try:
-                waste_by_sid[_measure_facade.Path(path).stem] = int(waste or 0)
+                waste_by_sid[_measure_facade.Path(path).stem] = (str(date)[:7], int(waste or 0))
             except (TypeError, ValueError):
                 continue
         if not waste_by_sid:
             return zero
-        restored_vals = [w for s, w in waste_by_sid.items() if s in restored_ids]
-        baseline_vals = [w for s, w in waste_by_sid.items() if s not in restored_ids]
-        n_restored, n_baseline = len(restored_vals), len(baseline_vals)
-        if n_restored < _measure_facade._CONTAMINATION_COHORT_MIN or n_baseline < _measure_facade._CONTAMINATION_COHORT_MIN:
+        from . import same_era
+        total, n_restored, n_baseline = same_era.pooled(
+            waste_by_sid, restored_ids, _measure_facade._CONTAMINATION_COHORT_MIN)
+        if not n_restored:
             z = dict(zero)
-            z["restored_sessions"], z["baseline_sessions"] = n_restored, n_baseline
+            z["restored_sessions"] = sum(1 for s in waste_by_sid if s in restored_ids)
+            z["baseline_sessions"] = len(waste_by_sid) - z["restored_sessions"]
             return z
-        avg_restored = sum(restored_vals) / n_restored
-        avg_baseline = sum(baseline_vals) / n_baseline
-        delta = max(0.0, avg_baseline - avg_restored)
-        est_tokens = int(delta * n_restored)
+        est_tokens = int(max(0.0, total))
+        delta = est_tokens / n_restored
         smaller = min(n_restored, n_baseline)
         confidence = "high" if smaller >= 15 else "medium" if smaller >= 5 else "low"
         cost_per_mtok = _measure_facade._window_input_rate_per_mtok(days=days)
@@ -3162,7 +3166,7 @@ def _estimate_retrieval_serve_savings(days=None):
             ).fetchall()
             sl = conn.execute(
                 "SELECT jsonl_path, tool_calls_json FROM session_activity "
-                "WHERE date >= ? AND tool_calls_json IS NOT NULL",
+                "WHERE date >= ? AND tool_calls_json IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff_dt.strftime("%Y-%m-%d"),),
             ).fetchall()
         finally:
@@ -3229,7 +3233,7 @@ def _sum_tool_calls(days=None):
         try:
             rows = conn.execute(
                 "SELECT tool_calls_json FROM session_activity "
-                "WHERE date >= ? AND tool_calls_json NOT IN ('', '{}') AND tool_calls_json IS NOT NULL",
+                "WHERE date >= ? AND tool_calls_json NOT IN ('', '{}') AND tool_calls_json IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -3274,10 +3278,13 @@ def _estimate_output_waste(days=None):
         tokens_saved = avoidable * _measure_facade._AVOIDABLE_WRITE_OUTPUT_TOKENS
         # Output rate for the active model (output is ~5x input).
         try:
-            output_rate = _measure_facade._get_model_cost(_measure_facade._resolve_session_model(), 0, 1_000_000)
+            model = _measure_facade._resolve_session_model()
+            basis = {"price_basis": dated_cards.UNKNOWN_DAY_BASIS} if dated_cards.steps(_measure_facade, model) else {}
+            output_rate = _measure_facade._get_model_cost(model, 0, 1_000_000, as_of=dated_cards.pricing_day(_measure_facade, model, None))
         except Exception:
-            output_rate = 25.0
+            output_rate, basis = 25.0, {}
         return {
+            **basis,
             "writes": writes,
             "edits": edits,
             "avoidable_writes": avoidable,
@@ -3409,7 +3416,7 @@ def _dashboard_spent_token_basis(conn, days=None):
     parent = "parent_daily_usage_json" if "parent_daily_usage_json" in columns else "NULL"
     daily = "daily_usage_json" if "daily_usage_json" in columns else "NULL"
     side = "COALESCE(is_sidechain,0)" if "is_sidechain" in columns else "0"
-    rows = conn.execute(f"SELECT {parent}, {daily} FROM session_log WHERE {side}=0").fetchall()
+    rows = conn.execute(f"SELECT {parent}, {daily} FROM session_log WHERE {side}=0 " + own_price_card.own_rows_sql(_measure_facade)).fetchall()
     total, incomplete, combined_rows = 0, 0, 0
     for parent_raw, combined_raw in rows:
         raw, provenance = _measure_facade._spent_daily_usage(parent_raw, combined_raw)
@@ -3780,14 +3787,14 @@ def _mix_from_session_rows(cutoff):
         _measure_facade.ensure_activity_view(conn)
         try:
             # Quality filter removed (audit 2026-08-29): the filter removed
-            # nearly all Haiku sessions (3.6% -> 0.1%) and reduced Sonnet share
-            # (13% -> 10.4%), making the mix look 5.9pp more Opus-heavy than it
+            # most short Haiku sessions and reduced the Sonnet share
+            # (invented example: 20% -> 10%), making the mix look more Opus-heavy than it
             # is. This understates routing savings. The mix should reflect ALL
             # billed tokens, not just tokens from sessions that pass an
             # arbitrary quality gate.
             rows = conn.execute(
                 "SELECT model_usage_json, all_model_usage_json FROM session_activity "
-                "WHERE date >= ? AND COALESCE(is_sidechain, 0) = 0",
+                "WHERE date >= ? AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -3966,15 +3973,17 @@ def _subagent_pool_savings(baseline_opus_share, days=None, tier=None, fresh=None
                            baseline_mix_available=None):
     """Subagent (sidechain) routing pool — the big missing lever.
 
-    Subagents run in sidechain transcripts (isSidechain:true), are NOT stored as
-    standalone session_log rows (the collector only walks top-level project JSONL),
-    and were therefore entirely excluded from the transformation. They are real spend
-    that Token Optimizer routes: a user's CLAUDE.md may route subagents to Haiku/Sonnet;
+    Subagents run in sidechain transcripts (isSidechain:true). Modern collection
+    merges nested delegated requests into the parent's combined usage map and can
+    also store standalone sidechain rows net of request claims. Consequently this
+    raw transcript scan overlaps the session-weight pool. When that pool exists the
+    scan is diagnostic only; when the older ledger shape leaves no work-normalized
+    pool, it remains the legacy additive subagent pool. They are real spend that
+    Token Optimizer may route: a user's CLAUDE.md may route subagents to Haiku/Sonnet;
     pre-TO they would have run on Opus. This pool prices that delta.
 
-    Method (separate from, and summed with, the main pool; these are different
-    transcripts, and the main pool prices only its frozen anchor, so the two
-    pools never price the same dollars):
+    Method (separate from, and summed with, the legacy main pool only when the
+    session-weight pool is unavailable):
       1. Locate sidechain JSONL for the current `days` window. We scan project dirs
          for both top-level transcripts AND the `{uuid}/subagents/*.jsonl` files,
          filtered by mtime, then keep only files _parse_session_jsonl flags
@@ -4178,7 +4187,7 @@ def _short_session_pool_savings(cutoff, baseline_opus_share, tier=None,
                 "AND COALESCE(is_sidechain, 0) = 0 "
                 "AND id IN (SELECT id FROM session_log "
                 "WHERE COALESCE(is_sidechain, 0) = 0 "
-                + _measure_facade._SESSION_QUALITY_FILTER_NEGATED + ")", (cutoff,)
+                + own_price_card.own_rows_sql(_measure_facade) + _measure_facade._SESSION_QUALITY_FILTER_NEGATED + ")", (cutoff,)
             ).fetchall()
         finally:
             conn.close()
@@ -4248,7 +4257,7 @@ def _baseline_progress():
             # progress should reflect real session count, not a filtered subset.
             rows = conn.execute(
                 "SELECT date,id FROM session_activity WHERE input_tokens IS NOT NULL "
-                "AND COALESCE(is_sidechain, 0) = 0 "
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade) +
                 "ORDER BY date, id"
             ).fetchall()
         finally:
@@ -4275,16 +4284,25 @@ def _baseline_progress():
         return None
 
 
-def _price_parent_window(conn, where, params, tier):
-    """Sum USD over EVERY parent session matching `where`, at each session's own mix
+def _price_parent_window(conn, where, params, tier, include_sidechains=False, baseline=False):
+    """Sum USD over every session matching `where`, at each session's own mix
     AND at one constant rate card, plus the work-unit counts (api_calls, messages).
+
+    Sidechain rows are excluded by default for legacy callers. When
+    include_sidechains is true, only rows stamped by the request-claiming usage
+    parser are admitted: their stored usage is net of requests already claimed by
+    a parent (and vice versa), so parent+sidechain rows partition billed work
+    instead of double counting it.
+
+    `baseline` marks a pre-install window: stored message counts stand there
+    (see own_price_card.messages_sql).
 
     Deliberately does NOT apply _SESSION_QUALITY_FILTER. That filter
     (`input_tokens >= 1000 AND duration_minutes >= 1.0`) exists to keep a per-session
     ANCHOR clean, but using it to select the population being counted is what blinded
-    the transformation: on this user's real ledger it passed 58% of June's sessions and
-    only 15% of August's, so the 72% fall in tokens-per-session -- the entire
-    transformation -- happened almost entirely inside the rows it discards.
+    the transformation: invented example: if it passes 50% of one month's sessions and
+    10% of a later month's, a fall in tokens-per-session -- the entire
+    transformation -- happens almost entirely inside the rows it discards.
 
     Returns {sessions, usd, tokens, flat_usd, api_calls, messages} or None when the
     window is empty. `usd` is engine-priced (each session at its recorded model mix);
@@ -4293,22 +4311,32 @@ def _price_parent_window(conn, where, params, tier):
     """
     _measure_facade = _compat.facade()
     _measure_facade.ensure_activity_view(conn)
+    population = "AND COALESCE(is_sidechain, 0) = 0 "
+    if include_sidechains:
+        population = ("AND (COALESCE(is_sidechain, 0) = 0 "
+                      "OR COALESCE(usage_parser_version, 0) >= ?) ")
+        params = (_measure_facade._USAGE_PARSER_VERSION,) + tuple(params)
+    population += own_price_card.own_rows_sql(_measure_facade)
     rows = conn.execute(
         "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
         "cache_create_1h_tokens, cache_hit_rate, model_usage_json, all_model_usage_json, "
-        "COALESCE(api_calls, 0), COALESCE(message_count, 0), model_usage_breakdown_json "
+        "COALESCE(api_calls, 0), " + own_price_card.messages_sql(baseline) + ", model_usage_breakdown_json "
         "FROM session_activity WHERE input_tokens IS NOT NULL "
-        "AND COALESCE(is_sidechain, 0) = 0 " + where, params
+        + population + where, params
     ).fetchall()
     api_calls_unknown = conn.execute(
         "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
-        "AND COALESCE(is_sidechain,0)=0 AND COALESCE(api_calls_known,0)=0 " + where, params
+        "AND COALESCE(api_calls_known,0)=0 AND input_tokens+output_tokens>0 " + population + where, params
     ).fetchone()[0]
     result = _measure_facade._price_parent_rows(rows, tier, api_calls_unknown=api_calls_unknown)
     if result:
         result["sessions"] = conn.execute(
-            "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
-            "AND COALESCE(is_sidechain,0)=0 " + where, params).fetchone()[0]
+            "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL AND input_tokens+output_tokens>0 "
+            + population + where, params).fetchone()[0]
+        if include_sidechains:
+            result["sidechain_sessions"] = conn.execute(
+                "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL AND input_tokens+output_tokens>0 "
+                "AND COALESCE(is_sidechain, 0) != 0 " + population + where, params).fetchone()[0]
     return result
 
 
@@ -4324,12 +4352,12 @@ def _pinned_workload_anchor():
     _measure_facade = _compat.facade()
     try:
         path = _measure_facade.SNAPSHOT_DIR / _measure_facade._PRETOOL_ANCHOR_FILE
-        if not path.exists():
+        if _measure_facade.detect_runtime() not in ("claude", "codex") or not path.exists():
             return None
         data = _measure_facade.json.loads(path.read_text(encoding="utf-8"))
         m = data.get("metrics") if isinstance(data, dict) else None
         if (data.get("status") == "pinned" and data.get("activity_basis") == 1
-                and isinstance(m, dict)
+                and isinstance(m, dict) and own_price_card.owner_ok(_measure_facade, data)
                 and data.get("rates") == _measure_facade._WEIGHT_POOL_FLAT_RATES and (not _measure_facade._pretool_window() or all(d in str(data.get("label") or "") for d in _measure_facade._pretool_window()))
                 and all(isinstance(m.get(k), (int, float)) and _measure_facade.math.isfinite(m[k]) and m[k] >= 0
                         for k in ("sessions", "usd", "tokens", "flat_usd", "api_calls", "messages"))
@@ -4346,6 +4374,8 @@ def _pretool_window():
     _measure_facade = _compat.facade()
     try:
         data = _measure_facade.json.loads((_measure_facade.SNAPSHOT_DIR / "baseline_state.json").read_text(encoding="utf-8"))
+        if not own_price_card.owner_ok(_measure_facade, data):
+            return None
         w = data.get("window") or {}
         start, end = str(w.get("start") or "")[:10], str(w.get("end") or "")[:10]
         _measure_facade.datetime.strptime(start, "%Y-%m-%d")
@@ -4372,13 +4402,20 @@ def _pretool_session_row(filepath, start, end, ledger):
         return None
     merged = {key: usage for key, usage in merged.items()
               if usage.get("day") and start <= usage["day"] <= end}
+    # daily_metrics hold the parent's messages only, so only the parent's own
+    # replayed replies leave them; a replayed delegated request is not a message here.
+    own = parsed.get("request_usage") or {}
+    raw = {key: usage for key, usage in merged.items() if key in own}
     merged, _ = _measure_facade._net_and_record(merged, ledger)
+    import session_activity
+    messages = session_activity.window_messages(
+        parsed, raw, merged, start, end, _measure_facade._request_base_key)
     parsed = _measure_facade._parsed_with_requests(parsed, merged)
     if not parsed["api_calls"] and not parsed["total_input_tokens"] and not parsed["total_output_tokens"]:
         return None
     return (parsed["total_input_tokens"], parsed["total_output_tokens"],
             parsed["total_cache_create_5m"], parsed["total_cache_create_1h"], parsed["cache_hit_rate"],
-            _measure_facade.json.dumps(parsed["model_usage"]), None, parsed["api_calls"], parsed["message_count"],
+            _measure_facade.json.dumps(parsed["model_usage"]), None, parsed["api_calls"], messages,
             _measure_facade.json.dumps(parsed["model_usage_breakdown"]))
 
 
@@ -4386,6 +4423,7 @@ def _stable_workload_anchor(before, month):
     """Keep the existing workload comparison stable during session refreshes."""
     _measure_facade = _compat.facade()
     path = _measure_facade.SNAPSHOT_DIR / "workload_anchor.json"
+    runtime = _measure_facade.detect_runtime()
     try:
         if path.exists():
             frozen = _measure_facade.json.loads(path.read_text(encoding="utf-8"))
@@ -4397,6 +4435,8 @@ def _stable_workload_anchor(before, month):
             if (isinstance(metrics, dict) and str(frozen.get("month") or "") <= month
                     and frozen.get("rates") == _measure_facade._WEIGHT_POOL_FLAT_RATES
                     and frozen.get("activity_basis") == 1
+                    # A foreign anchor, or an unstamped one the ledger cannot vouch for, holds another runtime's rows.
+                    and own_price_card.owner_ok(_measure_facade, frozen)
                     and all(isinstance(metrics.get(k), (int, float))
                             and _measure_facade.math.isfinite(metrics[k]) and metrics[k] >= 0
                             for k in ("sessions", "usd", "tokens", "flat_usd", "api_calls", "messages"))
@@ -4406,8 +4446,9 @@ def _stable_workload_anchor(before, month):
                     _measure_facade._write_baseline_state(path, frozen)
                 return metrics, str(frozen["month"])
         if (before and before["sessions"] >= _measure_facade._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS
-                and before["api_calls"] > 0 and before["flat_usd"] > 0):
-            _measure_facade._write_baseline_state(path, {"month": month, "metrics": before,
+                and before["api_calls"] > 0 and before["flat_usd"] > 0
+                and own_price_card.park_foreign(_measure_facade, path)):
+            _measure_facade._write_baseline_state(path, {"month": month, "metrics": before, "runtime": runtime,
                                         "rates": _measure_facade._WEIGHT_POOL_FLAT_RATES,
                                         "activity_basis": 1,
                                         "captured_at": _measure_facade.datetime.now().isoformat()})
@@ -4470,11 +4511,11 @@ def _crosscheck_verdict(pool):
 
     A stored `agrees` flag is payload for JSON consumers only; a stale or
     hand-edited flag must never overrule what the numbers say. No cross-check
-    means nothing to disagree with."""
+    (the second unit lacks coverage) means no corroboration, so no verdict."""
     _measure_facade = _compat.facade()
     cross = (pool or {}).get("crosscheck") or {}
     if not cross:
-        return True
+        return False
     agrees, _ = _measure_facade._crosscheck_agrees(pool.get("transformation_usd"),
                                  cross.get("transformation_usd"))
     return agrees
@@ -4485,26 +4526,24 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
 
     The frozen-anchor pool holds session volume constant across both arms by
     construction, so it can only ever express model mix and cache-hit redistribution.
-    On this user's ledger both of those are flat-to-adverse (cost per token moved
-    0.82 -> 0.73 while the quality-filtered mix got *costlier*, because today's mix
-    includes Claude Fable 5 at $10/MTok, a model that did not exist in the baseline
-    window). Meanwhile tokens per API call fell ~13% (and tokens per session 72%).
-    That is the whole transformation and the frozen-anchor pool is structurally
-    incapable of seeing it.
+    Synthetic example: both of those can be flat-to-adverse (a newer, pricier model
+    family joins the mix after the baseline) while tokens per API call fall 20% and
+    tokens per session fall 50%. That fall is the whole transformation and the
+    frozen-anchor pool is structurally incapable of seeing it.
 
-    This pool measures it directly: the earliest COMPLETE calendar month in the ledger
-    is the anchor, the current window is the actual, and both are priced over every
+    This pool measures it directly: the pinned pre-install workload (else the earliest
+    COMPLETE calendar month) is the anchor, the window is the actual, both priced over every
     parent session with no quality gate, so the two populations are defined by the same
     rule. Returns None (caller keeps the legacy path) when there is no usable anchor.
 
-    The unit of work is API calls (falling back to messages) -- NOT sessions. Sessions
+    The unit of work is messages (else API calls, else None) -- NOT sessions. Sessions
     are not invariant to the session-partitioning the lighter workflow itself causes
-    (same total tokens split across 3.4x more sessions), so a per-session price gap is
+    (in a synthetic example, the same total tokens split across 2x more sessions), so a per-session price gap is
     an accounting artifact, not a saving; pricing the current session count at the old
     per-session cost counts capacity gained as money saved, which is exactly the
     inflation this pool exists to avoid. `transformation_usd` answers "what would this
     period's dispatched work have cost at the anchor month's cost per unit of work",
-    both arms at the CONSTANT flat rate card so vendor/mix price drift stays out (the
+    both arms at the same CURRENT reference card per model family so generation/vendor price drift stays out (the
     engine-priced variant, which includes that drift, is disclosed as
     `engine_priced_transformation_usd` / `price_mix_drift_usd`, never headline-claimed).
 
@@ -4518,21 +4557,36 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
             return None
         conn = _measure_facade._init_trends_db()
         _measure_facade.ensure_activity_view(conn)
+        own_rows = own_price_card.own_rows_sql(_measure_facade)
         try:
             months = [
                 str(r[0]) for r in conn.execute(
                     "SELECT DISTINCT substr(date, 1, 7) AS ym FROM session_activity "
                     "WHERE input_tokens IS NOT NULL AND COALESCE(is_sidechain, 0) = 0 "
-                    "ORDER BY ym"
+                    + own_rows + "ORDER BY ym"
                 ).fetchall() if r and r[0]
             ]
             pinned = _measure_facade._pinned_workload_anchor()
+            if pinned and not (pinned["metrics"].get("model_classes") or {}):
+                # Anchors pinned before per-model evidence existed otherwise bypass
+                # current-family pricing forever. When the ledger still retains the
+                # anchor window, lend the detailed classes in memory (no write here);
+                # transcript rebuild remains the fallback for aged-out windows.
+                window = _measure_facade._pretool_window()
+                if window:
+                    fresh_anchor = _measure_facade._price_parent_window(
+                        conn, "AND date BETWEEN ? AND ?", (window[0], window[1]), tier,
+                        include_sidechains=True, baseline=True)
+                    own_price_card.lend_classes(pinned["metrics"], fresh_anchor)
+            if pinned and _measure_facade._pretool_window():
+                own_price_card.lend_messages(pinned["metrics"], conn, _measure_facade._pretool_window(),
+                                             _measure_facade._USAGE_PARSER_VERSION)
             pinned = pinned or install_baseline.workload_anchor(_measure_facade, conn, tier)
             if not pinned and (len(months) < 2 or install_baseline.has_install_anchor(_measure_facade)):
                 return None
             first_day = conn.execute(
                 "SELECT MIN(date) FROM session_activity WHERE input_tokens IS NOT NULL "
-                "AND COALESCE(is_sidechain, 0) = 0"
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_rows
             ).fetchone()
             first_day = str(first_day[0])[:10] if first_day and first_day[0] else None
             this_month = _measure_facade.datetime.now().strftime("%Y-%m")
@@ -4552,11 +4606,25 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
                 if not anchor_month:
                     return None
                 before = _measure_facade._price_parent_window(
-                    conn, "AND date LIKE ?", (anchor_month + "%",), tier)
+                    conn, "AND date LIKE ?", (anchor_month + "%",), tier,
+                    include_sidechains=True, baseline=True)
                 before, anchor_month = _measure_facade._stable_workload_anchor(before, anchor_month)
+            # A baseline that reaches into the current window would be compared with
+            # itself; the current arm starts the day after the baseline ends.
+            compared_from = None
+            if cutoff:
+                compared_from = baseline_provenance.start_after_baseline(
+                    _measure_facade, anchor_month, cutoff)
+                cutoff = compared_from or cutoff
+                if activity_window:
+                    activity_window = baseline_provenance.clip_window(
+                        _measure_facade, activity_window, compared_from)
+                    if activity_window is None:
+                        return None
             now = (_measure_facade._price_parent_activity_window(conn, *activity_window, tier)
                    if activity_window else
-                   _measure_facade._price_parent_window(conn, "AND date >= ?", (cutoff,), tier))
+                   _measure_facade._price_parent_window(conn, "AND date >= ?", (cutoff,), tier,
+                                                       include_sidechains=True))
         finally:
             conn.close()
         if not before or not now:
@@ -4564,11 +4632,16 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         b_n, b_usd, b_tok = before["sessions"], before["usd"], before["tokens"]
         n_n, n_usd, n_tok = now["sessions"], now["usd"], now["tokens"]
         b_flat, n_flat = before["flat_usd"], now["flat_usd"]
-        # One card for both periods: the user's own current prices when both arms
-        # carry class sums, else the fixed card (an older pinned baseline).
-        own = own_price_card.apply(_measure_facade, before, now, days or 30)
-        if own:
-            b_flat, n_flat = own["before_usd"], own["now_usd"]
+        # Detailed per-model evidence prices both eras at today's reference card for
+        # the family that did the work; older anchors degrade to the prior fallback.
+        own_box = {}
+        def lazy_own_price_card():
+            if "value" not in own_box:
+                own_box["value"] = own_price_card.apply(_measure_facade, before, now, days or 30)
+            return own_box["value"]
+        b_flat, n_flat, price_basis, price_detail = like_for_like.price_arms(
+            _measure_facade, before, now, lazy_own_price_card)
+        own = own_box.get("value")
         if (b_n < _measure_facade._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS
                 or n_n < _measure_facade._AFTER_MIN_SESSIONS or b_usd <= 0 or b_flat <= 0):
             return None
@@ -4577,12 +4650,12 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         if not all(_measure_facade.math.isfinite(x) for x in (before_cps, now_cps)) or before_cps <= 0:
             return None
 
-        # WORK-NORMALIZED transformation. A "session" is NOT a stable unit of work on
-        # this ledger: the workflow deliberately repartitions the same work into more,
-        # lighter sessions (889 x 16.6M tok in the anchor month -> ~3.4x sessions at
-        # ~4.7M tok now, with TOTAL tokens ~flat), so per-session cost falls ~72%
-        # mechanically even if nothing is saved. Pricing the current session COUNT at
-        # the old per-session cost (the rejected ~$32K construction) counts that
+        # WORK-NORMALIZED transformation. A "session" is NOT a stable unit of work: a
+        # workflow can repartition the same work into more, lighter sessions (synthetic
+        # example: 100 x 10M tok in the anchor month -> 200 x 5M tok now, TOTAL tokens
+        # flat), so per-session cost halves mechanically even if nothing is saved.
+        # Pricing the current session COUNT at the old per-session cost (a rejected
+        # construction) counts that
         # repartitioning -- and the capacity it bought -- as dollars saved. API calls
         # (unique requestIds, streaming-deduped; retries bill and count in both eras
         # alike) and messages (streaming-deduped, tool-result transport excluded) are
@@ -4590,22 +4663,22 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         # of work actually dispatched to the model:
         #     transformation = (anchor_cost_per_unit - current_cost_per_unit)
         #                      x current_units
-        # Both arms are priced at the CONSTANT _WEIGHT_POOL_FLAT_RATES card, so model
-        # mix and vendor price drift cannot leak into the claim; the engine-priced
+        # Both arms are priced at one current reference card per model family, so
+        # generation/vendor price drift cannot leak into the claim; the engine-priced
         # variant (which includes that drift) is disclosed separately below.
         b_calls, n_calls = before["api_calls"], now["api_calls"]
         b_msgs, n_msgs = before["messages"], now["messages"]
-        # api_calls is only a trustworthy work unit when every session in the
-        # window has dated per-day call evidence; rows collected before
-        # daily_calls_json existed contribute a lower bound, not a measured
-        # total, so the unit falls back to messages rather than pretending.
+        # api_calls (the fallback unit) needs dated per-day call evidence for every
+        # session; older rows are only a lower bound, so they never qualify.
         b_calls_ok = not before.get("api_calls_unknown")
         n_calls_ok = not now.get("api_calls_unknown")
         calls_complete = b_calls_ok and n_calls_ok
-        if b_calls > 0 and n_calls > 0 and calls_complete:
-            unit, b_units, n_units = "api_call", b_calls, n_calls
-        elif b_msgs > 0 and n_msgs > 0:
+        # Messages lead when both eras recorded them; calls per message move with the
+        # share of delegated calls (workflow), so the API-call figure is shown beside it.
+        if own_price_card.messages_complete(before) and own_price_card.messages_complete(now):
             unit, b_units, n_units = "message", b_msgs, n_msgs
+        elif b_calls > 0 and n_calls > 0 and calls_complete:
+            unit, b_units, n_units = "api_call", b_calls, n_calls
         else:
             # No partitioning-invariant unit available for one era -> honest blindness,
             # not a session-unit fallback. Caller keeps the legacy frozen-anchor path.
@@ -4622,7 +4695,11 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         # decision paths recompute it from the raw figures (_crosscheck_verdict)
         # rather than trust the stored flag.
         crosscheck = None
-        if unit == "api_call" and b_msgs > 0 and n_msgs > 0:
+        # The second unit needs the same coverage the leading one would: complete
+        # messages in both eras, or dated call evidence for every session.
+        if (unit == "api_call" and b_msgs > 0 and n_msgs > 0
+                and own_price_card.messages_complete(before)
+                and own_price_card.messages_complete(now)):
             crosscheck = {"unit": "message",
                           "transformation_usd": (b_flat / b_msgs - n_flat / n_msgs) * n_msgs}
         elif unit == "message" and b_calls > 0 and n_calls > 0 and calls_complete:
@@ -4641,20 +4718,20 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         price_mix_drift = engine_transformation - transformation
         # Capacity: real value, expressed as COUNTS, never dollars. The extra sessions
         # and calls the lighter workflow made possible are upside, not savings.
+        price_basis_label = like_for_like.price_basis_label(price_basis)
         capacity_note = (
             "Work-normalized: your {units:,} {unit_label} this period priced at the "
-            "{month} anchor's cost per {unit_singular}, at constant token prices. "
+            "{month} anchor's cost per {unit_singular}, at " + price_basis_label + ". "
             "Sessions are not a stable unit of work (you ran {now_n:,} this period vs "
-            "{then_n:,} in {month}, {growth:.1f}x, at about the same total spend) -- "
-            "that extra capacity is real, but it is capacity gained, not dollars saved, "
-            "so it is not in the headline. Model price/mix drift worth about "
-            "${drift:,.0f} this period is also excluded: it would have happened without Token "
-            "Optimizer."
+            "{then_n:,} in the baseline), so they are not in the headline. Generation and vendor price drift worth about "
+            "${drift:,.0f} this period is excluded: it would have happened without Token "
+            "Optimizer. Movement between model families stays in the comparison because "
+            "routing work is a real behavior change."
         ).format(units=n_units,
                  unit_label="API calls" if unit == "api_call" else "messages",
                  unit_singular="API call" if unit == "api_call" else "message",
                  month=anchor_month, now_n=n_n, then_n=b_n,
-                 growth=(n_n / b_n) if b_n else 0.0, drift=price_mix_drift)
+                 drift=price_mix_drift)
         return {
             "anchor_month": anchor_month,
             "work_unit": unit,
@@ -4667,15 +4744,18 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
             "before_tokens_per_session": (b_tok / b_n) if b_n else 0.0,
             "after_tokens_per_session": (n_tok / n_n) if n_n else 0.0,
             "before_sessions": b_n,
-            "sessions": n_n,
+            "sessions": n_n, "compared_from": compared_from,
+            "sidechain_sessions": int(now.get("sidechain_sessions") or 0),
             "actual_usd": n_flat,
             "counterfactual_usd": counterfactual,
             "transformation_usd": transformation,
             "crosscheck": crosscheck,
+            "other_units": own_price_card.other_units(unit, before, now, b_flat, n_flat),
             "coverage": now.get("coverage"),
             "engine_priced_transformation_usd": engine_transformation,
             "engine_priced_actual_usd": n_usd,
             "price_mix_drift_usd": price_mix_drift, "price_card": own,
+            "price_basis": price_basis, "price_detail": price_detail,
             "capacity_assumption": capacity_note,
             # Sessions in each window whose dated per-day call evidence was never
             # recorded; api_calls above is a lower bound when either is nonzero.
@@ -4720,35 +4800,41 @@ def _weekly_full_savings(resets_at=None, now=None):
                 age = end.timestamp() - float(cached["computed_at"])
                 if (0 <= age < 60 and cached["start"] == start.isoformat()
                         and cached["anchor_stamp"] == anchor_stamp
-                        and cached.get("activity_basis") == 2
+                        and cached.get("activity_basis") == 3 and "compared_start" in cached["value"]
                         and cached["version"] == _measure_facade.TOKEN_OPTIMIZER_VERSION):
                     return _measure_facade._positive_full_value(cached["value"])
             except (OSError, ValueError, TypeError, KeyError):
                 pass
         pool = _measure_facade._session_weight_pool_savings(
-            start.isoformat(), days=7, activity_window=(start, end))
+            baseline_provenance.local_day(_measure_facade, start), days=7, activity_window=(start, end))
         if not pool:
             return None
         if not _measure_facade._crosscheck_verdict(pool):
-            # The two work-unit methods disagree this week, so the
-            # whole-workload figure is not trustworthy enough to stand in for
+            # Same rule as the period card: when the two work-unit methods disagree this
+            # week, the whole-workload figure is not trustworthy enough to stand in for
             # the metered one; the caller falls back to measured savings.
             return None
-        # Same conservative display cap as the Savings tab.
         saving = max(0.0, min(pool["transformation_usd"], pool["actual_usd"]))
+        # The comparison covers only the days after the baseline; the subscription
+        # week (start/end, reset) is reported separately from what was compared.
+        compared = baseline_provenance.clip_window(
+            _measure_facade, (start, end), pool.get("compared_from")) or (start, end)
         value = {"saved_usd": round(saving, 2), "start": start.isoformat(),
-                "end": end.isoformat(), "method": "full workload",
+                "end": end.isoformat(), "resets_at": float(resets_at),
+                "compared_start": compared[0].isoformat(), "compared_end": compared[1].isoformat(),
+                "method": "full workload",
                 "uncapped_usd": round(pool["transformation_usd"], 2),
                 "actual_usd": round(pool["actual_usd"], 2),
                 "counterfactual_usd": round(pool["counterfactual_usd"], 2),
-                "api_calls": pool["now_units"], "anchor_month": pool["anchor_month"],
-                "coverage": pool.get("coverage")}
+                "units": pool["now_units"], "work_unit": pool.get("work_unit"),
+                **({"api_calls": pool["now_units"]} if pool.get("work_unit") == "api_call" else {}), "anchor_month": pool["anchor_month"],
+                "coverage": pool.get("coverage"), "other_units": pool.get("other_units") or []}
         if now is None:
             try:
                 _measure_facade._write_baseline_state(cache_path, {
                     "computed_at": end.timestamp(), "start": start.isoformat(),
                     "anchor_stamp": anchor_path.stat().st_mtime_ns if anchor_path.exists() else None,
-                    "activity_basis": 2,
+                    "activity_basis": 3,
                     "version": _measure_facade.TOKEN_OPTIMIZER_VERSION, "value": value})
             except OSError:
                 pass
@@ -4776,7 +4862,7 @@ def _weight_pool_payload(pool):
     cross = pool.get("crosscheck") or {}
     cross_agrees, cross_gap = _measure_facade._crosscheck_agrees(
         pool.get("transformation_usd"), cross.get("transformation_usd")) if cross else (True, None)
-    return {
+    payload = {
         "anchor_month": pool["anchor_month"],
         "work_unit": pool.get("work_unit"),
         "before_units": pool.get("before_units", 0),
@@ -4788,7 +4874,8 @@ def _weight_pool_payload(pool):
         "before_tokens_per_session": int(pool["before_tokens_per_session"]),
         "after_tokens_per_session": int(pool["after_tokens_per_session"]),
         "before_sessions": pool["before_sessions"],
-        "sessions": pool["sessions"],
+        "sessions": pool["sessions"], "compared_from": pool.get("compared_from"),
+        "sidechain_sessions": int(pool.get("sidechain_sessions") or 0),
         "actual_usd": round(pool["actual_usd"], 2),
         "counterfactual_usd": round(pool["counterfactual_usd"], 2),
         "transformation_usd": round(pool["transformation_usd"], 2),
@@ -4798,13 +4885,20 @@ def _weight_pool_payload(pool):
             "agrees": cross_agrees,
             "gap_pct": cross_gap,
         } if cross else None),
+        "other_units": list(pool.get("other_units") or []),
         "engine_priced_transformation_usd": round(
             float(pool.get("engine_priced_transformation_usd", 0.0)), 2),
         "engine_priced_actual_usd": round(
             float(pool.get("engine_priced_actual_usd", 0.0)), 2),
-        "price_mix_drift_usd": round(float(pool.get("price_mix_drift_usd", 0.0)), 2), "flat_rates": dict((pool.get("price_card") or {}).get("rates") or _measure_facade._WEIGHT_POOL_FLAT_RATES), "price_basis": "own_prices" if pool.get("price_card") else "fixed_card",
+        "price_mix_drift_usd": round(float(pool.get("price_mix_drift_usd", 0.0)), 2),
+        "price_basis": pool.get("price_basis") or ("own_prices" if pool.get("price_card") else "fixed_card"),
+        **like_for_like.pool_price_disclosures(pool),
         "capacity_assumption": pool["capacity_assumption"],
     }
+    if payload["price_basis"] != "current_model_reference":
+        payload["flat_rates"] = dict((pool.get("price_card") or {}).get("rates")
+                                     or _measure_facade._WEIGHT_POOL_FLAT_RATES)
+    return payload
 
 
 def _estimate_before_after_savings(days=None, estimated_pools=None, model_routing=None, since=None):
@@ -4855,11 +4949,13 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                `label` is presentational and may change),
              breakdown_caveat (str), evidence}.
     On an empty result, `reason` is one of "insufficient_history" / "net_negative" /
-    "methods_disagree" / "no_recent_sessions" / "no_mix" / "unsupported_billing" /
+    "methods_disagree" / "insufficient_coverage" / "no_recent_sessions" / "no_mix" / "unsupported_billing" /
     "estimated_billing" (None when never computed). "methods_disagree" is the
     cross-check failure: the per-API-call and per-message transformations could
     not be reconciled within 10%, so neither is headlined and both figures ride
-    on session_weight_pool for display. "unsupported_billing" is the GitHub Copilot case:
+    on session_weight_pool for display. "insufficient_coverage": no second
+    work unit with complete coverage (or no work-unit pool at all), so no
+    direction is claimed. "unsupported_billing" is the GitHub Copilot case:
     premium-request metering has no token-dollar counterfactual, so nothing is
     rendered there. "estimated_billing" is the Antigravity case: it is
     subscription/credit metered, so only the labelled list-price estimate (R8)
@@ -4943,7 +5039,12 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                          if frozen_opus > 0 else None)
         before_shares = dict((baseline.get("model_shares") or legacy_shares if anthropic else None)
                              or after_shares)
-        baseline_opus_share = float(before_shares.get("opus", 0.0))
+
+        def _family_share(shares, family):
+            return sum(float(share or 0.0) for model, share in (shares or {}).items()
+                       if _measure_facade._normalize_model_name(model) == family)
+
+        baseline_opus_share = _family_share(before_shares, "opus")
         # Baseline cache-hit pattern, defined over the FRESH+CACHE_READ POOL only (cache
         # write excluded). C1/C2: the counterfactual redistributes caching over the pool,
         # not over total_in (which includes CW); a total_in-based hit prices MORE volume on
@@ -4976,17 +5077,17 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                 "AND COALESCE(is_sidechain, 0) = 0 "
                 "AND id IN (SELECT id FROM session_log "
                 "WHERE COALESCE(is_sidechain, 0) = 0 "
-                + _measure_facade._SESSION_QUALITY_FILTER + ")", (cutoff,)
+                + own_price_card.own_rows_sql(_measure_facade) + _measure_facade._SESSION_QUALITY_FILTER + ")", (cutoff,)
             ).fetchall()
             # Separate unfiltered query for the cache-hit rate: short sessions
             # have real cache patterns that the filter would exclude (audit
-            # 2026-08-29). On the real ledger the filter excluded 85% of August
-            # sessions from the cache-hit derivation.
+            # 2026-08-29). The filter would exclude short sessions
+            # from the cache-hit derivation.
             all_hit_rows = conn.execute(
                 "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
                 "cache_create_1h_tokens, cache_hit_rate FROM session_activity "
                 "WHERE input_tokens IS NOT NULL AND date >= ? "
-                "AND COALESCE(is_sidechain, 0) = 0",
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -5010,7 +5111,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         # CURRENT cache-hit rate (cur_hit), the one efficiency signal the "now" arm needs.
         # Computed from ALL sessions (all_hit_rows), not just filtered recent_rows,
         # because short sessions have real cache patterns too (audit 2026-08-29).
-        # On the real ledger the filter excluded 85% of August sessions from the
+        # The filter would exclude short sessions from the
         # cache-hit derivation, distorting both cur_hit and the after_cache_hit display.
         _vectors = [_measure_facade._session_token_vector(r) for r in all_hit_rows]
         F = CR = CW = 0.0
@@ -5042,9 +5143,10 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             tracks_actual_mix = not (anthropic and frozen_opus and frozen_opus > 0) and (
                 not anthropic or not _measure_facade._opus_floor_consented())
             if tracks_actual_mix:
-                baseline_opus_share = float(after_shares.get("opus", 0.0))
                 before_shares = dict(after_shares)
-        after_opus = float(after_shares.get("opus", 0.0))
+        after_opus = _family_share(after_shares, "opus")
+        baseline_opus_share = (after_opus if before_shares == after_shares
+                               else _family_share(before_shares, "opus"))
         tier = _measure_facade._load_pricing_tier()  # resolve once; reused across the waterfall levers
 
         # Whether a genuinely DISTINCT pre-TO mix exists for the per-bundle pools'
@@ -5255,6 +5357,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         sub_actual = sub_window_actual
         sub_cf = sub_window_cf
         sub_delta = sub_cf - sub_actual
+        sub_window_delta = sub_delta
         premium_delegation_cost = float(
             sub_pool.get("premium_delegation_usd", 0.0) or 0.0)
         # --- SESSION-WEIGHT pool: the volume lever, over the WHOLE parent population ---
@@ -5267,12 +5370,14 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         # count the same removed tokens twice (once inside the per-call delta, once
         # as repriced events). The main frozen-anchor and short-session pools price
         # the same parent ledger this pool covers completely (no quality gate), so
-        # they are superseded rather than summed. Delegated (sidechain) work is NOT
-        # in this pool -- sidechain transcripts are separate session_log rows, not
-        # rolled into parents on this ledger -- and the sidechain pool's
-        # frozen-mix counterfactual is a different methodology, so it is excluded
-        # from this headline (disclosed in the caveat; premium-delegation cost still
-        # renders its own line). The directly-metered compression floor still renders
+        # they are superseded rather than summed. Delegated work is in this pool
+        # exactly once through two mechanisms: nested delegated requests are merged
+        # into the parent's combined usage/calls, while standalone sidechain rows
+        # are admitted only when the request-claiming parser version proves their
+        # stored usage is net of parent claims. The raw transcript scan behind the
+        # separate sidechain window overlaps both mechanisms, so it remains
+        # drill-down evidence only; adding its delta would double count. The
+        # directly-metered compression floor still renders
         # in its own card from _get_savings_summary, unaffected by this supersession.
         if weight_pool:
             main_transformation = float(weight_pool["transformation_usd"])
@@ -5378,28 +5483,32 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                     # was built from; surface them so the card explains itself.
                     "session_weight_pool": (_measure_facade._weight_pool_payload(weight_pool)
                                             if weight_pool else None)}
+        not_headlined.update(like_for_like.method_disclosures(
+            weight_pool, {"actual_usd": sub_window_actual,
+                          "counterfactual_usd": sub_window_cf,
+                          "transformation_usd": sub_window_delta}))
+        # Both work-unit methods inside a small band of spend means cost per
+        # unit of work did not measurably change: say "flat" rather than call a
+        # neutral generation upgrade a regression. This check must precede the
+        # net-negative gate, which otherwise claims every exactly neutral period.
+        if weight_pool and _measure_facade._crosscheck_flat(weight_pool, combined_cf):
+            return {**not_headlined,
+                    "transformation_state": "flat",
+                    "reason": "flat"}
+        # No direction (saving or regression) without two covered units of work
+        # that agree: same sign, within 10% of the larger. This is decided BEFORE
+        # net_negative, so opposite directions never read as a regression. The
+        # signed figures stay on session_weight_pool; counted savings stay in front.
+        if not _measure_facade._crosscheck_verdict(weight_pool):
+            # Without a work-unit pool or a covered second unit nothing was compared.
+            state = ("methods_disagree" if (weight_pool or {}).get("crosscheck")
+                     else "insufficient_coverage")
+            return {**not_headlined, "transformation_state": state, "reason": state}
         if net < 0.01:
             return {**not_headlined,
                     "net_shortfall_usd": round(net, 2),
                     "transformation_state": "net_negative",
                     "reason": "net_negative"}
-        # A positive net is only headline-worthy when the two independent
-        # work-unit methods agree on it. When the per-API-call and per-message
-        # transformations are more than 10% apart (or on opposite sides of
-        # zero), neither figure is trustworthy enough to headline: the card
-        # reports both instead of picking one. Same non-headlined shape as
-        # net_negative; both disputed figures ride on session_weight_pool.
-        # Both work-unit methods inside a small band of spend means cost per
-        # unit of work did not measurably change: say "flat" rather than show
-        # two near-zero figures as a disagreement.
-        if weight_pool and _measure_facade._crosscheck_flat(weight_pool, combined_cf):
-            return {**not_headlined,
-                    "transformation_state": "flat",
-                    "reason": "flat"}
-        if weight_pool and not _measure_facade._crosscheck_verdict(weight_pool):
-            return {**not_headlined,
-                    "transformation_state": "methods_disagree",
-                    "reason": "methods_disagree"}
         # Combined headline = the honest net of every pool (== combined_cf - combined_actual,
         # equivalently main_delta + subagent_delta + compression + verbosity). The per-lever
         # waterfall below decomposes exactly this quantity, so the breakdown reconciles to the
@@ -5487,7 +5596,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             key=lambda x: ((_measure_facade := _compat.facade()), abs(x["monthly_usd"]))[1], reverse=True,
         )
         if weight_pool:
-            breakdown_caveat = baseline_provenance.weight_pool_caveat(weight_pool["anchor_month"], provenance)
+            breakdown_caveat = baseline_provenance.weight_pool_caveat(weight_pool["anchor_month"], provenance, weight_pool.get("work_unit"))
         else:
             breakdown_caveat = (
             "Counterfactual attribution: your FROZEN typical pre-TO session is priced two "
@@ -5621,6 +5730,10 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             # exists to avoid.
             "session_weight_pool": (_measure_facade._weight_pool_payload(weight_pool)
                                     if weight_pool else None),
+            **like_for_like.method_disclosures(
+                weight_pool, {"actual_usd": sub_window_actual,
+                              "counterfactual_usd": sub_window_cf,
+                              "transformation_usd": sub_window_delta}),
             "capacity_neutral_monthly_usd": None,
             "baseline_opus_share": round(baseline_opus_share, 4),
             "before_opus": round(baseline_opus_share, 4),
@@ -5672,7 +5785,7 @@ def _estimate_stale_reads_reclaimable(days=None):
             row = conn.execute(
                 "SELECT COALESCE(SUM(stale_waste_tokens),0), "
                 "COALESCE(SUM(CASE WHEN stale_waste_tokens > 0 THEN 1 ELSE 0 END),0) "
-                "FROM session_log WHERE date >= ?",
+                "FROM session_log WHERE date >= ? " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchone()
         finally:
@@ -5778,6 +5891,7 @@ def _merge_v5_compression(by_category, by_feature, fallback_cost_per_mtok):
     """
     _measure_facade = _compat.facade()
     add_tok, add_cost, add_events = 0, 0.0, 0
+    by_feature = limit_units.net_delta_reread_compression(by_feature)
     for feature, fdata in by_feature.items():
         if feature not in _measure_facade._V5_COMPRESSION_CATEGORIES:
             continue  # only merge known v5 features; experimental keys stay out
@@ -6185,7 +6299,7 @@ def _savings_since_install():
                 "routing_baseline_opus_share": full_routing.get("baseline_opus_share"), "routing_baseline_source": routing_source,
                 "routing_baseline_basis": full_routing.get("baseline_source"), "routing_baseline_provenance": full_routing.get("baseline_provenance"),
                 "routing_measured_baseline_opus_share": full_routing.get("measured_baseline_opus_share"), "routing_measured_baseline_realized_cost_usd": full_routing.get("measured_baseline_realized_cost_usd"),
-                "routing_pending": full_routing.get("evidence") == "pending",
+                "routing_pending": full_routing.get("evidence") == "pending", "routing_net_usd": routing_credit.window_net(full_routing), "routing_comparison": routing_credit.comparison(full_routing),
                 "routing_pending_sessions": int(full_routing.get("pending_sessions") or 0),
                 "routing_unsplit_tokens": int(full_routing.get("unsplit_tokens") or 0),
                 "remeasuring": bool(counted.get("remeasuring")),
@@ -6195,7 +6309,7 @@ def _savings_since_install():
             all_in = None
         return {
             "install_date": d,
-            "days": days,
+            "days": days, **install_spend.fields(_measure_facade, d),
             "excluded_usd": dict(savings_story.excluded_since_install(full), routing=None) if stated else savings_story.excluded_since_install(full),
             "measured_usd": round(measured, 2),
             "estimated_usd": round(estimated, 2),
@@ -6262,7 +6376,7 @@ def _live_savings_payload(days=None):
             pass
     return {
         "ok": True,
-        "savings": savings_data,
+        "savings": capacity_gain.attach(savings_data),
         "cache_health": cache_health,
         "runway": runway,
         "generated_at": _measure_facade.datetime.now().isoformat(),
@@ -6379,12 +6493,12 @@ def savings_report(days=None, as_json=None):
 
     since_display = (overall or summary["counted_headline"])["display"]
     print(since_display["long"] if since_display else "Since-install savings are still being counted.")
-    print(f"\n  Last {days} days ({start} to {end})")
+    print(f"\n  Last {savings_story.n(days, 'day')} ({start} to {end})")
     print(f"  {'=' * 58}")
     print(_compat.facade()._headline.cli_headline(summary["token_headline"], days, summary.get("session_effect")))
     keepwarm = summary.get("keepwarm_estimated")
     if keepwarm and keepwarm.get("events"):
-        print(f"  Keep-warm net, last {days} days: {_measure_facade._signed_usd(keepwarm['cost_saved_usd'])} estimated at API rates.")
+        print(f"  Keep-warm net, last {savings_story.n(days, 'day')}: {_measure_facade._signed_usd(keepwarm['cost_saved_usd'])} estimated at API rates.")
 
     # Headline transformation. With the session-weight pool live it is the
     # work-normalized (per-API-call, constant-price) figure; otherwise the legacy
@@ -6393,7 +6507,7 @@ def savings_report(days=None, as_json=None):
     if float(ba.get("monthly_savings_usd", 0.0) or 0.0) > 0:
         wp = ba.get("session_weight_pool") or None
         print()
-        print(f"  YOUR TRANSFORMATION: ~${ba['monthly_savings_usd']:,.0f} over {days} days")
+        print(f"  YOUR TRANSFORMATION: ~${ba['monthly_savings_usd']:,.0f} over {savings_story.n(days, 'day')}, range not measured")
         # Spend cap disclosure: when the counterfactual exceeds actual spend,
         # the headline is capped and the user must see why, not wonder why the
         # number stopped moving.
@@ -6426,7 +6540,7 @@ def savings_report(days=None, as_json=None):
             if abs(drift) >= 1.0:
                 print(f"    Not claimed: ~${abs(drift):,.0f} this period of model price/mix drift "
                       f"({'cheaper' if drift >= 0 else 'costlier'} models would have moved "
-                      f"your bill without Token Optimizer).")
+                      f"your bill on their own).")
             cross = wp.get("crosscheck") or {}
             if cross.get("transformation_usd") is not None:
                 cross_usd = float(cross.get("transformation_usd") or 0.0)
@@ -6442,8 +6556,10 @@ def savings_report(days=None, as_json=None):
                     print(f"    Cross-check on {cross_unit}: "
                           f"{_measure_facade._signed_usd(cross_usd)} this period "
                           f"(independent unit, does not agree{gap_txt}).")
+            pilot_report.print_other_units(ba)
+            print("    A difference between two periods, not attributed to Token Optimizer.")
         else:
-            print(f"    Had you worked the way you did before Token Optimizer "
+            print(f"    At the model mix and context of your baseline "
                   f"(~{ba.get('before_opus', 0) * 100:.0f}% Opus main work), you'd have paid "
                   f"~${ba['monthly_savings_usd']:,.0f} more "
                   f"(est. ${ba.get('actual_monthly_usd', 0):,.0f} now vs ${ba.get('counterfactual_monthly_usd', 0):,.0f} "
@@ -6463,30 +6579,49 @@ def savings_report(days=None, as_json=None):
                     print(f"      {line}")
         # Premium delegation disclosure is supplementary context. Under the legacy
         # path its signed effect is in the sidechain pool's net above; under the
-        # session-weight pool delegated work is excluded from the headline entirely.
+        # session-weight pool delegated work is already inside the combined
+        # parent+delegated activity rows, so nothing is added a second time.
         prem = float(ba.get("premium_delegation_cost_usd", 0.0) or 0.0)
         if prem > 0:
             print(f"    Costlier delegation: ${prem:,.0f} this period of premium-model "
                   f"subagent spend. "
-                  + ("Not in the headline above (delegated work is measured separately)."
+                  + ("Not added again above (delegated work is already in the work-normalized arms)."
                      if wp else "Included in the sidechain net above."))
     elif ba.get("reason") == "net_negative":
         # Distinguishable empty state: the math RAN and landed at/below baseline.
         # Silence here is what made "no savings" indistinguishable from "broke".
         print()
         print("  YOUR TRANSFORMATION: none to headline this period")
-        print(f"    Each request now carries more context than at your baseline "
+        _unit = pilot_report.unit_name((ba.get("session_weight_pool") or {}).get("work_unit")) if ba.get("session_weight_pool") else "session"
+        print(f"    Each {_unit} now carries more context than at your baseline "
               f"(est. ${ba.get('actual_monthly_usd', 0):,.0f} now vs "
               f"${ba.get('counterfactual_monthly_usd', 0):,.0f} this period at the baseline's cost "
-              f"per request), so there is no whole-workload saving to headline. "
+              f"per {_unit}), so there is no whole-workload saving to headline. "
               f"The measured savings below are real and counted.")
+        pilot_report.print_other_units(ba)
+    elif ba.get("reason") == "insufficient_coverage":
+        # Only one unit of work (or none) has complete coverage: no second method
+        # to corroborate, so no direction. The available evidence stays in view.
+        wp = ba.get("session_weight_pool") or {}
+        print()
+        print("  YOUR TRANSFORMATION: not headlined this period")
+        print("    Can't tell yet whether your budget goes further: only one way of "
+              "counting work has complete coverage, so there is nothing to check it against.")
+        if wp:
+            print(f"    Available evidence ({pilot_report.unit_name(wp.get('work_unit'))}s only): "
+                  f"{_measure_facade._signed_usd(float(wp.get('transformation_usd', 0.0) or 0.0))} this period "
+                  f"(est. ${ba.get('actual_monthly_usd', 0):,.0f} now vs "
+                  f"${ba.get('counterfactual_monthly_usd', 0):,.0f} at the baseline's cost per unit), not headlined.")
+        print("    The measured savings below are real and counted.")
+        pilot_report.print_other_units(ba)
     elif ba.get("reason") == "flat":
         print()
         print("  YOUR TRANSFORMATION: no measurable change this period")
-        print(f"    Cost per unit of work is about the same as before install "
+        print(f"    Cost per unit of work is about the same as at your baseline "
               f"(est. ${ba.get('actual_monthly_usd', 0):,.0f} now vs "
               f"${ba.get('counterfactual_monthly_usd', 0):,.0f} this period the old way). "
               f"The savings below are counted action by action.")
+        pilot_report.print_other_units(ba)
     elif ba.get("reason") == "methods_disagree":
         # The two independent work-unit methods could not be reconciled, so the
         # transformation is not headlined. Both figures stay visible.
@@ -6500,10 +6635,12 @@ def savings_report(days=None, as_json=None):
                       else "per-message")
         print()
         print("  YOUR TRANSFORMATION: not headlined this period")
+        print("    Can't tell yet whether your budget goes further.")
         print(f"    The {main_unit} and {cross_unit} methods disagree "
               f"({_measure_facade._signed_usd(main_usd)} vs {_measure_facade._signed_usd(cross_usd)} this period), "
               f"so neither is headlined. The measured savings below are real "
               f"and counted.")
+        pilot_report.print_other_units(ba)
 
     print("  Pricing: known model rates, API equivalent")
 
@@ -6582,7 +6719,7 @@ def savings_report(days=None, as_json=None):
         print("  Initial removals above are priced at the input rate, a minimum.")
         if _cents.get("class_premium"):
             print(f"  The next call billed new context at a cache-write rate for "
-                  f"{int(oneshot.get('class_events', 0)):,} removals; that premium is its own line below.")
+                  f"{savings_story.n(oneshot.get('class_events'), 'removal')}; that premium is its own line below.")
     trip = _measure_facade._headline_tripwire(total_cost + rr_usd, total_events, days)
     if trip:
         print()
@@ -6595,8 +6732,8 @@ def savings_report(days=None, as_json=None):
     else:
         print(f"  Total so far ({tracked} day{'' if tracked == 1 else 's'} tracked): ${_money(_cents['logged'])} (measured)")
     if _cents.get("class_premium"):
-        print(f"  + write-class premium: ~${_money(_cents['class_premium'])}{per} ({_act.get('class_premium_events', 0):,} "
-              "removals whose next call wrote to the cache, priced at that write rate) [measured]")
+        print(f"  + write-class premium: ~${_money(_cents['class_premium'])}{per} ({savings_story.n(_act.get('class_premium_events'), 'removal')} "
+              "whose next call wrote to the cache, priced at that write rate) [measured]")
 
     # Model routing is an assumption, shown on its own line and kept out of ALL IN.
     routing = summary.get("model_routing") or {}
@@ -6662,7 +6799,7 @@ def savings_report(days=None, as_json=None):
     if unc_cost > 0:
         unc_monthly = _money(_est_cents["uncaptured_runtime"])
         print(f"  + est. uncaptured runtime: ~${unc_monthly}{per} "
-              f"(sub-agent compression, {uncaptured.get('subagent_dispatches', 0):,} dispatches) [estimated]")
+              f"(sub-agent compression, {savings_story.n(uncaptured.get('subagent_dispatches'), 'dispatch', 'dispatches')}) [estimated]")
 
     # Estimated tier — behavioral coaching (loops prevented, etc.) that never bills.
     behavioral = summary.get("behavioral_estimate") or {}
@@ -6670,7 +6807,7 @@ def savings_report(days=None, as_json=None):
     if beh_cost > 0:
         beh_monthly = _money(_est_cents["behavioral_estimate"])
         print(f"  + est. behavioral (loops prevented): ~${beh_monthly}{per} "
-              f"({behavioral.get('loop_events', 0)} loops caught, repeated ~{behavioral.get('prevented_iterations', 0)}x "
+              f"({savings_story.n(behavioral.get('loop_events'), 'loop')} caught, repeated ~{behavioral.get('prevented_iterations', 0)}x "
               f"before catch; avoided continuation estimated at one more span) [estimated]")
 
     # cache_drop + output_waste are OPPORTUNITY (avoidable waste TO does not yet
@@ -6683,14 +6820,14 @@ def savings_report(days=None, as_json=None):
     if cre_cost > 0:
         cre_monthly = _money(_est_cents["checkpoint_restore_estimated"])
         print(f"  + est. checkpoint restores: ~${cre_monthly}{per} "
-              f"({cr_est.get('events', 0)} restores, inferred working-set re-reads) [estimated]")
+              f"({savings_story.n(cr_est.get('events'), 'restore')}, inferred working-set re-reads) [estimated]")
 
     # Estimated tier — FLAGSHIP: contamination-exit avoided rework (cohort).
     ce = summary.get("contamination_exit") or {}
     if float(ce.get("cost_saved_usd", 0.0) or 0.0) > 0:
         ce_monthly = _money(_est_cents["contamination_exit"])
         print(f"  + est. avoided rework (heeded nudges): ~${ce_monthly}{per} "
-              f"({ce.get('heeded_sessions', 0)} heeded vs {ce.get('ignored_sessions', 0)} ignored, "
+              f"({ce.get('heeded_sessions', 0):,} heeded vs {ce.get('ignored_sessions', 0):,} ignored, "
               f"~{ce.get('delta_tokens_per_session', 0):,} tok/session less rework, "
               f"confidence: {ce.get('confidence', '?')}) [estimated]")
 
@@ -6699,7 +6836,7 @@ def savings_report(days=None, as_json=None):
     if float(hr.get("cost_saved_usd", 0.0) or 0.0) > 0:
         hr_monthly = _money(_est_cents["handover_rerun"])
         print(f"  + est. avoided rework (continuity handover): ~${hr_monthly}{per} "
-              f"({hr.get('restored_sessions', 0)} restored vs {hr.get('baseline_sessions', 0)} baseline, "
+              f"({hr.get('restored_sessions', 0):,} restored vs {hr.get('baseline_sessions', 0):,} baseline, "
               f"confidence: {hr.get('confidence', '?')}) [estimated]")
 
     avoided_source = summary["action_savings"]["avoided_search_source"]
@@ -6707,10 +6844,10 @@ def savings_report(days=None, as_json=None):
     avoided_cost = summary["action_savings"]["estimates_usd"][avoided_source]
     if avoided_cost > 0:
         if avoided_source == "hint_followed":
-            detail = f"{avoided.get('events', 0)} hints used"
+            detail = savings_story.n(avoided.get('events'), 'hint used', 'hints used')
             label = "hints"
         else:
-            detail = f"{avoided.get('served_sessions', 0)} served sessions"
+            detail = savings_story.n(avoided.get('served_sessions'), 'served session')
             label = "retrieval"
         print(f"  + est. avoided search ({label}): ~${_money(_est_cents[avoided_source])}{per} "
               f"({detail}) [estimated]")
@@ -6731,8 +6868,8 @@ def savings_report(days=None, as_json=None):
               f"(counted as ongoing structural savings above, shown here once)")
     pd = summary.get("progressive_disclosure") or {}
     if int(pd.get("archived", 0) or 0) > 0:
-        print(f"  i  progressive disclosure: {pd.get('archived', 0)} tool results archived, "
-              f"{pd.get('reexpanded', 0)} re-expanded, "
+        print(f"  i  progressive disclosure: {savings_story.n(pd.get('archived'), 'tool result')} archived, "
+              f"{pd.get('reexpanded', 0):,} re-expanded, "
               f"{pd.get('net_collapsed_tokens', 0):,} tokens stayed collapsed")
 
     # Opportunity tier — what you could save by acting (never realized, never summed).
@@ -6758,14 +6895,14 @@ def savings_report(days=None, as_json=None):
         item_cents, items_total_cents = _measure_facade._allocate_cents([_mo(c) for c in concrete_items])
         item_text = iter(_measure_facade._format_cents(c) for c in item_cents)
         if pot_cost > 0:
-            print(f"    ~${next(item_text)}{per} structural: prune {potential.get('unused_skills', 0)} unused skills "
+            print(f"    ~${next(item_text)}{per} structural: prune {savings_story.n(potential.get('unused_skills'), 'unused skill')} "
                   f"(~{potential.get('recoverable_tokens', 0):,} tokens), compounds every session.")
         if ow_cost > 0:
-            print(f"    ~${next(item_text)}{per} output: {output_waste.get('avoidable_writes', 0)} of "
-                  f"{output_waste.get('writes', 0)} full-file Writes could be targeted Edits.")
+            print(f"    ~${next(item_text)}{per} output: {output_waste.get('avoidable_writes', 0):,} of "
+                  f"{savings_story.n(output_waste.get('writes'), 'full-file Write')} could be {'a targeted Edit' if output_waste.get('avoidable_writes') == 1 else 'targeted Edits'}.")
         if recl_cost > 0:
-            print(f"    ~${next(item_text)}{per} reclaimable: {reclaimable.get('tokens', 0):,} tokens of stale "
-                  f"re-reads across {reclaimable.get('sessions', 0)} sessions — avoid re-reading or use .contextignore.")
+            print(f"    ~${next(item_text)}{per} reclaimable: {savings_story.n(reclaimable.get('tokens'), 'token')} of stale "
+                  f"re-reads across {savings_story.n(reclaimable.get('sessions'), 'session')} — avoid re-reading or use .contextignore.")
         if len(concrete_items) > 1:
             print(f"    = ~${_measure_facade._format_cents(items_total_cents)}{per} from the items above (API-rate equivalent)")
         if cd_tokens > 0:  # an opportunity at API rates: own line, never folded into the total above
@@ -6773,7 +6910,7 @@ def savings_report(days=None, as_json=None):
             cache_name, resume = ("the 5-minute cache", "5 minutes") if 0 < ttl < 3600 else ("the 1-hour cache" if ttl >= 3600 else "the cache window", "the hour")
             cd_dollars = f", about ${_mo(cd_cost):.2f}{per} at API rates" if cd_cost > 0 else ""
             print()
-            print(f"    Cache drops (an opportunity, not a measurement): {cache_drop.get('drop_sessions', 0)} sessions idled "
+            print(f"    Cache drops (an opportunity, not a measurement): {savings_story.n(cache_drop.get('drop_sessions'), 'session')} idled "
                   f"past {cache_name} and re-wrote ~{int(_mo(cd_tokens)):,} tokens{per} of prefix{cd_dollars}. "
                   f"Resume within {resume}, or batch related work before stepping away.")
         if routing_potential > 0:
@@ -6890,7 +7027,9 @@ def validate_impact(strategy=None, days=None, as_json=None):
                 "input_tokens": total_input,
                 "output_tokens": parsed["total_output_tokens"],
                 "cache_hit_rate": chr_val,
-                "quality_score": sq["score"],
+                # Unmeasured sessions contribute no quality point, never the
+                # scorer's fallback (default 100) (#360).
+                "quality_score": sq["score"] if sq.get("measured") else None,
                 "cost_usd": cost,
                 "duration_minutes": parsed.get("duration_minutes", 0),
             })
@@ -6935,12 +7074,15 @@ def validate_impact(strategy=None, days=None, as_json=None):
         _measure_facade = _compat.facade()
         n = len(window)
         if n == 0:
-            return {"count": 0, "avg_tokens": 0, "avg_cost": 0, "avg_quality": 0, "avg_cache_hit": 0}
+            # Empty window: no measured quality signal, so None (never a
+            # phantom 0) - same contract as an all-unmeasured window (#360).
+            return {"count": 0, "avg_tokens": 0, "avg_cost": 0, "avg_quality": None, "avg_cache_hit": 0}
+        quality = [s["quality_score"] for s in window if s["quality_score"] is not None]
         return {
             "count": n,
             "avg_tokens": int(sum(s["input_tokens"] for s in window) / n),
             "avg_cost": round(sum(s["cost_usd"] for s in window) / n, 4),
-            "avg_quality": round(sum(s["quality_score"] for s in window) / n, 1),
+            "avg_quality": round(sum(quality) / len(quality), 1) if quality else None,
             "avg_cache_hit": round(sum(s["cache_hit_rate"] for s in window) / n, 3),
         }
 
@@ -6952,6 +7094,10 @@ def validate_impact(strategy=None, days=None, as_json=None):
         _measure_facade = _compat.facade()
         b = before_summary[metric]
         a = after_summary[metric]
+        # Unmeasured on either side (None) means the delta is unknown, not
+        # zero: return None and let the verdict ignore it (#360).
+        if a is None or b is None:
+            return None
         if b == 0:
             return 0
         raw_pct = ((a - b) / abs(b)) * 100
@@ -6965,8 +7111,8 @@ def validate_impact(strategy=None, days=None, as_json=None):
     }
 
     # Verdict: improved if at least 2 of 4 metrics show >10% improvement
-    improved_count = sum(1 for v in deltas.values() if v > 10)
-    regressed_count = sum(1 for v in deltas.values() if v < -10)
+    improved_count = sum(1 for v in deltas.values() if v is not None and v > 10)
+    regressed_count = sum(1 for v in deltas.values() if v is not None and v < -10)
 
     if improved_count >= 2:
         verdict = "improved"
@@ -6996,7 +7142,13 @@ def validate_impact(strategy=None, days=None, as_json=None):
         after_cost_str = f"${after_summary['avg_cost']:.4f}"
         print(f"  {'Avg tokens/session':<20s} {before_summary['avg_tokens']:>10,}  {after_summary['avg_tokens']:>10,}  {deltas['tokens_pct']:>+9.1f}%")
         print(f"  {'Avg cost/session':<20s} {before_cost_str:>10s}  {after_cost_str:>10s}  {deltas['cost_pct']:>+9.1f}%")
-        print(f"  {'Avg quality score':<20s} {before_summary['avg_quality']:>10.1f}  {after_summary['avg_quality']:>10.1f}  {deltas['quality_pct']:>+9.1f}%")
+        def _q(v):
+            return f"{v:>10.1f}" if v is not None else f"{'n/a':>10s}"
+
+        def _d(v):
+            return f"{v:>+9.1f}%" if v is not None else f"{'n/a':>9s} "
+
+        print(f"  {'Avg quality score':<20s} {_q(before_summary['avg_quality'])}  {_q(after_summary['avg_quality'])}  {_d(deltas['quality_pct'])}")
         print(f"  {'Avg cache hit rate':<20s} {before_summary['avg_cache_hit']:>10.3f}  {after_summary['avg_cache_hit']:>10.3f}  {deltas['cache_hit_pct']:>+9.1f}%")
 
         verdict_emoji = {"improved": "UP", "regressed": "DOWN", "no_change": "FLAT"}

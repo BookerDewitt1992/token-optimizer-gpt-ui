@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, fixture_context, counted_cap, archive_void_evidence, compression_fixture_void, upgrade_drain_control
+from . import _compat, dated_cards, fixture_context, counted_cap, archive_void_evidence, compression_fixture_void, upgrade_drain_control, run_memo
 
 
 def _classify_jsonl_is_sidechain(filepath, max_lines=None):
@@ -268,9 +268,9 @@ def _repair_osrc_sidechain_misflag(conn):
     line) for OSRC::PROGRESS / OSRC::DONE. The marker therefore matched inside
     tool RESULTS, so a human session that merely *watched* a delegate (running
     `outsourcerer.sh status/watch/result`, whose output echoes the marker)
-    classified itself as the delegation it was watching. On the author's own
-    machine that mislabelled 234 of 3,312 30-day rows holding 8.87B of 15.5B
-    input tokens (57%) -- the longest genuine working sessions -- and removed
+    classified itself as the delegation it was watching. Invented
+    example: it mislabels 100 of 1,000 rows holding 4B of 10B
+    input tokens (40%) -- the longest genuine working sessions -- and removed
     them from the human pool every cost comparison runs on.
 
     Fixing the classifier is not enough: `_backfill_outsourcerer_sidechain` is
@@ -607,7 +607,7 @@ def _ensure_counted_views(conn):
             archive_verify = None
         if archive_verify and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (archive_verify.TABLE,)).fetchone():
             statements[0] += " AND " + archive_verify.view_filter("e")
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (compression_fixture_void.TABLE,)).fetchone():
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (compression_fixture_void.TABLE,)).fetchone() and compression_fixture_void.applies(_measure_facade):
             statements[1] += " AND " + compression_fixture_void.view_filter("c")
         for statement in statements:
             conn.execute(statement)
@@ -771,9 +771,11 @@ def _init_trends_db():
     Uses Total Recall's DB-lock pattern: WAL mode + 5s busy_timeout + retry.
     """
     _measure_facade = _compat.facade()
+    if (conn := run_memo.ready(_measure_facade)) is not None:
+        return conn
     _measure_facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     conn = _measure_facade._connect_trends_db()
-    conn.executescript(_measure_facade._SCHEMA)
+    run_memo.or_close(conn, conn.executescript, _measure_facade._SCHEMA)
     # Migrate existing DBs: add slug/topic columns if missing
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
@@ -889,7 +891,22 @@ def _init_trends_db():
                 conn.commit()
         except _measure_facade.sqlite3.Error as _e:
             _measure_facade._log_migration_error(f"{_origin_table} origin column", _e)
-    _measure_facade.ensure_activity_schema(conn)
+    run_memo.or_close(conn, _measure_facade.ensure_activity_schema, conn)
+    # One-time data repair (#360): unmeasured sessions (grade '?') used to
+    # store the scorer's fallback score (last_measured_score, default 100),
+    # which then read as a perfect score in raw queries and any consumer that
+    # does not filter grade. Null those stored scores; when any row changed,
+    # rebuild daily_stats now so its stored quality average cannot stay stale.
+    try:
+        if not conn.execute("SELECT 1 FROM schema_migrations WHERE name='unmeasured_quality_null_v1'").fetchone():
+            cur = conn.execute(
+                "UPDATE session_log SET quality_score = NULL WHERE quality_grade = '?' AND quality_score IS NOT NULL")
+            if cur.rowcount > 0:
+                _measure_facade._rebuild_aggregate_tables(conn)
+            conn.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES ('unmeasured_quality_null_v1')")
+            conn.commit()
+    except _measure_facade.sqlite3.Error as _e:
+        _measure_facade._log_migration_error("unmeasured quality scores", _e)
     # Backfill session_uuid from jsonl_path basename stem for existing rows,
     # then create an index so joins are O(log n) instead of full-table LIKE scans.
     try:
@@ -1040,11 +1057,6 @@ def _init_trends_db():
     # like a UUID (8-4-4-4-12 hex pattern). Short agent_ids (<=17 chars without
     # dashes) are flagged unjoinable=1 rather than silently treated as Sonnet.
     try:
-        import re as _re
-        _UUID_PAT = _re.compile(
-            r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-            _re.IGNORECASE,
-        )
         rows = conn.execute(
             "SELECT id, session_id FROM savings_events "
             "WHERE session_uuid IS NULL AND session_id IS NOT NULL"
@@ -1137,11 +1149,6 @@ def _init_trends_db():
         _measure_facade._log_migration_error("compression_events columns", _e)
     # Backfill session_uuid on compression_events from session_id where UUID pattern.
     try:
-        import re as _re
-        _UUID_PAT2 = _re.compile(
-            r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-            _re.IGNORECASE,
-        )
         ce_rows = conn.execute(
             "SELECT id, session_id FROM compression_events "
             "WHERE session_uuid IS NULL AND session_id IS NOT NULL"
@@ -1187,7 +1194,7 @@ def _init_trends_db():
             conn.close()
         _measure_facade._log_migration_error("activity_dating_v1 migration", _e)
         return _measure_facade._connect_trends_db()
-    return conn
+    return run_memo.initialized(_measure_facade, conn)
 
 
 def _compute_call_gap_stats(api_call_timestamps):
@@ -1270,7 +1277,10 @@ def _backfill_session_metrics(conn, days=None, limit=None):
                     OR avg_call_gap_seconds IS NULL
                     OR max_call_gap_seconds IS NULL
                     OR p95_call_gap_seconds IS NULL
-                    OR quality_score IS NULL
+                    -- quality_score IS NULL on an unmeasured ('?') row is the
+                    -- stored truth, not a gap: re-parsing it every flush is a
+                    -- perpetual latency tax that can never fill (#360).
+                    OR (quality_score IS NULL AND IFNULL(quality_grade, '') != '?')
                  )
                ORDER BY date DESC, collected_at DESC
                LIMIT ?""",
@@ -1301,7 +1311,7 @@ def _backfill_session_metrics(conn, days=None, limit=None):
             max_gap = parsed.get("max_call_gap_seconds")
             p95_gap = parsed.get("p95_call_gap_seconds")
             sq = _measure_facade.score_session_quality(parsed)
-            q_score = sq["score"]
+            q_score = sq["score"] if sq.get("measured") else None
             q_grade = sq["grade"]
         updates.append((ttl_1h, ttl_5m, avg_gap, max_gap, p95_gap, q_score, q_grade, str(jsonl_path)))
     
@@ -1345,9 +1355,12 @@ def _backfill_daily_usage(conn, days=None, budget_seconds=None):
     incomplete; missing transcripts can be filled when their files return.
     """
     _measure_facade = _compat.facade()
+    # Hermes skill days are real metadata evidence. Its undated token totals
+    # stay unknown; generic non-JSONL cleanup would wipe those skill days.
     rows = _measure_facade._retry_db_operation(conn, lambda: conn.execute(
         """SELECT jsonl_path, date FROM session_log
            WHERE daily_usage_json IS NULL
+             AND NOT (jsonl_path LIKE 'hermes:%' AND daily_metrics_json IS NOT NULL)
            ORDER BY collected_at DESC"""
     ).fetchall())
     if not rows:
@@ -1405,18 +1418,13 @@ def _extract_session_uuid(session_id):
       (None, False)     — empty/unknown/test id, not an error, just no UUID.
     """
     _measure_facade = _compat.facade()
-    import re as _re
-    _UUID_PAT = _re.compile(
-        r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        _re.IGNORECASE,
-    )
     if not session_id or session_id in ("unknown", "test-123", "perf_test", "regtest", "demo"):
         return None, False
     if session_id.startswith('rollout-'):
         match = _measure_facade.re.search(r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$', session_id, _measure_facade.re.I)
         if match:
             return match.group(1), False
-    if _UUID_PAT.match(session_id):
+    if run_memo.UUID.match(session_id):
         return session_id, False
     # Short opaque hex without dashes (17-char agent_ids from Claude Code)
     if len(session_id) <= 20 and "-" not in session_id:
@@ -1474,7 +1482,7 @@ def _log_savings_event(event_type, tokens_saved, session_id=None, detail=None, m
         output_class = _measure_facade._EVENT_RATE_CLASS.get(event_type) == "output"
         if _measure_facade.detect_runtime() == 'codex':
             normalized = model or _measure_facade._resolve_session_model(session_id)
-            rates = _measure_facade._input_and_cached_read_rates(normalized)
+            rates = _measure_facade._input_and_cached_read_rates(normalized, dated_cards.today(_measure_facade))
             if cost_per_mtok is None:
                 if output_class:
                     out_rate = _measure_facade._get_model_cost(normalized, 0, 1) * 1e6 if rates else 0.0
@@ -1625,7 +1633,7 @@ def _compression_row_rate(model, fallback_rate, tier_data):
     _measure_facade = _compat.facade()
     if not _measure_facade._compression_known_model(model):
         return 0.0
-    return _measure_facade._get_model_cost(model, 1, 0) * 1_000_000
+    return _measure_facade._get_model_cost(model, 1, 0, as_of=dated_cards.pricing_day(_measure_facade, model, None)) * 1_000_000
 
 
 def _compression_session_rates(conn, session_uuids, session_ids=None):
@@ -1701,7 +1709,7 @@ def _compression_mix_input_terms(*blobs):
                 weights.append((name, weight))
         total = sum(weight for _, weight in weights)
         if total:
-            return [(weight / total, _measure_facade._get_model_cost(name, 1, 0) * 1_000_000)
+            return [(weight / total, dated_cards.rate(_measure_facade, name, lambda day, name=name: _measure_facade._get_model_cost(name, 1, 0, as_of=day) * 1_000_000))
                     for name, weight in weights if _measure_facade._compression_known_model(name)]
     return []
 
@@ -1764,6 +1772,9 @@ def _get_compression_summary(days=None, since=None):
                 conn, [r[8] for r in rows
                        if not _measure_facade._compression_known_model(r[7])],
                 [r[9] for r in rows if not _measure_facade._compression_known_model(r[7])])
+            dated_usd = dated_cards.grouped_usd(
+                _measure_facade, conn, _measure_facade._counted_table(conn, "compression_events"), cutoff,
+                [(None, r[0], *r[7:10]) for r in rows], session_rates)
         finally:
             conn.close()
 
@@ -1785,7 +1796,7 @@ def _get_compression_summary(days=None, since=None):
             key = s_uuid if s_uuid in session_rates else ("session_id", sid)
             rate, priced_share = _measure_facade._compression_rate_coverage(model, key, session_rates, fallback_rate, tier_data)
             tokens_saved = orig - comp
-            cost_saved = 0.0 if feature in ("mod_clean", "mod_clean_first") else round(tokens_saved * rate / 1_000_000, 6)
+            cost_saved = 0.0 if feature in ("mod_clean", "mod_clean_first") else round(dated_usd.get((None, feature, model, s_uuid, sid), tokens_saved * rate / 1_000_000), 6)
             # Gross credits and debits are kept apart (summed per event in SQL), so
             # an unknown-model expansion is disclosed rather than netted away.
             uncovered = max(0.0, 1.0 - priced_share)
@@ -1825,6 +1836,8 @@ def _get_compression_summary(days=None, since=None):
             total_compressed += comp
             total_events += cnt
 
+        for feature in dated_usd.get("unknown", ()):
+            by_feature[feature]["price_basis"] = dated_cards.UNKNOWN_DAY_BASIS
         overall_ratio = round(1.0 - total_compressed / max(total_original, 1), 4)
         tokens_saved = total_original - total_compressed
         for entry in by_feature.values():

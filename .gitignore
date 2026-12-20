@@ -67,3 +67,7 @@ desktop/token-optimizer-chatgpt-desktop/.local/
 *.db-wal
 *.db-shm
 rollout-*.jsonl
+
+# per-file test times written by CI (TO_SHARD_TIMES)
+shard-times.json
+.scratch-weights/

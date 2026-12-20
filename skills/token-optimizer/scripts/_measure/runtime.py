@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat
+from . import _compat, dated_cards
 
 
 def _safe_int(value):
@@ -905,18 +905,21 @@ def _billed_usage_parts(usage, model, tier=None):
     return [(model, executor)] + advisors
 
 
-def _price_usage_parts(parts, tier=None, per_request=None, ttl_split=None):
-    """USD for _billed_usage_parts output; cache writes priced by TTL split."""
+def _price_usage_parts(parts, tier=None, per_request=None, ttl_split=None, as_of=None):
+    """USD for _billed_usage_parts output; cache writes priced by TTL split.
+
+    One historical request: with no stamp it takes the cheaper dated card, not today's."""
     _measure_facade = _compat.facade()
+    as_of = dated_cards.UNDATED if as_of is None else as_of
     total = 0.0
     for part_model, b in parts:
         if ttl_split and (b["cc_1h"] or b["cc_5m"]):
             total += _measure_facade._get_model_cost(part_model, b["inp"], b["out"], b["cr"], b["cc"],
                                      tier=tier, cache_create_1h=b["cc_1h"],
-                                     cache_create_5m=b["cc_5m"], per_request=per_request)
+                                     cache_create_5m=b["cc_5m"], per_request=per_request, as_of=as_of)
         else:
             total += _measure_facade._get_model_cost(part_model, b["inp"], b["out"], b["cr"], b["cc"],
-                                     tier=tier, per_request=per_request)
+                                     tier=tier, per_request=per_request, as_of=as_of)
     return total
 
 
@@ -986,7 +989,7 @@ def _skill_scan_dirs():
     Project-scoped skills (`<cwd>/.claude/skills`) are injected into the
     skill listing for every session in that cwd, exactly like `~/.claude/skills`,
     but measure.py only ever scanned the global dir. Any project using them was
-    under-reported (~5-7% on a measured real project) and the shortfall was
+    under-reported and the shortfall was
     absorbed by the calibration-gap line as if it were unmeasurable overhead.
 
     GLOBAL FIRST, deliberately: name maps built from this order let a global
@@ -1190,6 +1193,9 @@ def get_session_baselines(limit=None):
     # Antigravity: sessions live in the read-only conversation
     # store under ~/.gemini, not ~/.claude/projects/*.jsonl.
     if _measure_facade._use_antigravity_session_adapter():
+        return []
+    # Every other runtime: the first-message counts of Claude sessions are not its own.
+    if _measure_facade.detect_runtime() != "claude":
         return []
     projects_dir = _measure_facade.find_projects_dir()
     if not projects_dir:

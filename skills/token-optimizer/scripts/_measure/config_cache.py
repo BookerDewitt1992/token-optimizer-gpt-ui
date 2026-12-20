@@ -12,6 +12,25 @@ _tier = contextvars.ContextVar('status_bar_pricing_tier', default=None)
 _skip_scan = contextvars.ContextVar('status_bar_skip_cache_scan', default=False)
 
 
+class Changed(ValueError):
+    """The saved settings are no longer the ones a guarded write was decided on."""
+
+
+def raw(path):
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def put(cfg, key, value):
+    """Runs under the config lock, on the file as it is now. A function edits it whole."""
+    if callable(value):
+        value(cfg)
+    else:
+        cfg[key] = value
+
+
 def current_tier():
     return _tier.get()
 

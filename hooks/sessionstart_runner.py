@@ -248,7 +248,8 @@ def _run_safely(name: str, fn, *args, **kwargs) -> None:
 #     the bash -> python-launcher -> run.py -> module_runner -> measure-import
 #     spawn chain, ~1-2s on a cold cache).
 #   * The internal deadline is 18s: 2s of margin under the declared 20 so the
-#     runner self-exits 0 with its buffered stdout emitted, rather than being
+#     runner self-exits 0 and what the finished handlers said is printed from
+#     its timeout callback (hook_late_output), rather than the process being
 #     SIGKILLed by the host mid-write. Same 2s margin the UserPromptSubmit
 #     runner uses under its own timeout=20.
 # --------------------------------------------------------------------------- #
@@ -264,7 +265,8 @@ def _install_runner_deadline(total_seconds=None):
     if _RUNNER_DEADLINE is not None:
         return _RUNNER_DEADLINE
     if total_seconds is None:
-        total_seconds = _RUNNER_TOTAL_BUDGET
+        from hook_runtime import budget_after_start
+        total_seconds = budget_after_start(_RUNNER_TOTAL_BUDGET)
     _RUNNER_DEADLINE = measure.HookDeadline(total_seconds)
     _RUNNER_DEADLINE.start()
     return _RUNNER_DEADLINE
@@ -361,6 +363,13 @@ def _emit_session_start_stdout(parts, hook_input: dict) -> None:
         combined,
         _envelope_event(hook_input),
     )
+
+
+def _late_answer(parts, event: str) -> str:
+    """The envelope as text, for the deadline's thread: it may not print."""
+    combined = "\n".join(part for part in list(parts) if part and part.strip())
+    payload = measure._collapse_hook_stdout(combined, event) if combined.strip() else None
+    return json.dumps(payload) + "\n" if payload is not None else ""
 
 
 # --------------------------------------------------------------------------- #
@@ -548,6 +557,26 @@ def _sub_routing_default(hook_input: dict) -> None:
         pass
 
 
+def _sub_keepwarm_notice(hook_input: dict, shown: list) -> None:
+    """The one line a person sees before keep-warm can ping by default."""
+    from _measure import keepwarm_budget  # noqa: PLC0415
+
+    text = keepwarm_budget.notice(measure, hook_input)
+    if text:
+        print(json.dumps({"systemMessage": text}))
+        shown.append(text)
+
+
+def _emit_after_notice(wrapped: list, hook_input: dict, shown: list) -> None:
+    if not shown:
+        _emit_session_start_stdout(wrapped, hook_input)
+        return
+    from _measure import keepwarm_budget  # noqa: PLC0415
+
+    keepwarm_budget.emit(measure, shown[0],
+                         lambda: _emit_session_start_stdout(wrapped, hook_input))
+
+
 def _quality_cache_self_heal() -> None:
     """Replicate the quality-cache dispatch's self-healing block: if the
     quality-cache hook is missing from settings.json and this is NOT a plugin
@@ -634,6 +663,9 @@ def main() -> int:
     # additionalContext and feed the envelope too. All stderr is diagnostic
     # and goes to the log file.
     _wrapped: list[str] = []
+    from hook_late_output import OneAnswer  # noqa: PLC0415
+    answer = OneAnswer(lambda: _late_answer(_wrapped, _envelope_event(hook_input)),
+                       _RUNNER_DEADLINE)
 
     def _capture(name: str, fn, *args, **kwargs) -> None:
         # Capture BOTH stdout and stderr from each subcommand. The host
@@ -658,7 +690,7 @@ def main() -> int:
         # subcommand stayed dark behind run.py's gate and stays dark here.
         _runner_budget(8, subcommand_count_hint=1)
         _capture("ensure-health", _sub_ensure_health, hook_input)
-        _emit_session_start_stdout(_wrapped, hook_input)
+        answer.on_time(_emit_session_start_stdout, _wrapped, hook_input)
         _clear_runner_deadline()
         return 0
 
@@ -682,6 +714,8 @@ def main() -> int:
     _capture("codemap cleanup", _sub_codemap_cleanup)
     _capture("codemap hint", _sub_codemap_hint, hook_input)
     _capture("routing-default", _sub_routing_default, hook_input)
+    _notice: list[str] = []
+    _capture("keepwarm-notice", _sub_keepwarm_notice, hook_input, _notice)
 
     # Emit the compact-restore payloads and ensure-health/quality-cache
     # systemMessage lines as ONE host-valid JSON object. systemMessage values
@@ -690,7 +724,7 @@ def main() -> int:
     # hookSpecificOutput.additionalContext (the restored-state feature).
     # See _emit_session_start_stdout for why a concatenated raw stream is not
     # an option on Codex.
-    _emit_session_start_stdout(_wrapped, hook_input)
+    answer.on_time(_emit_after_notice, _wrapped, hook_input, _notice)
 
     _clear_runner_deadline()
     return 0

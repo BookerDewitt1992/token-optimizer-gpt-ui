@@ -1,8 +1,9 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, coverage_report, poc_commands
+from . import run_memo, _compat, coverage_report, poc_commands
 
 
+@run_memo.closed_after
 def main():
     _measure_facade = _compat.facade()
     # On a non-UTF-8 host locale, re-exec under Python UTF-8 mode FIRST so every
@@ -28,8 +29,7 @@ def main():
         else:
             _measure_facade._filtered_args.append(_measure_facade.args[_measure_facade.i])
             _measure_facade.i += 1
-    _measure_facade.args = _measure_facade._filtered_args
-
+    _measure_facade.args = run_memo.begin(_measure_facade._filtered_args)
     # Windows Codex: hooks saved by older versions start with a quote, which
     # cmd.exe mangles, so they fail before reaching this script and cannot
     # fix themselves (issue #276). Any Token Optimizer run on that machine
@@ -786,19 +786,19 @@ def main():
             _measure_facade.v5 = _measure_facade._read_config_flag("v5_welcome_shown", False)
             print(f"Enterprise consent: {'granted' if _measure_facade.shown else 'not yet granted'}")
             print(f"V5 welcome shown: {'yes' if _measure_facade.v5 else 'no'}")
-            if not _measure_facade.shown and _measure_facade.v5:
+            if _measure_facade._read_config_flag("enterprise_consent_shown", None) is None and _measure_facade.v5:
                 print("Note: v5 welcome was shown; consent will be backfilled on next hook invocation")
         elif _measure_facade.sub == "--reset":
             _measure_facade._write_config_flag("enterprise_consent_shown", False)
-            # Also clear v5_welcome_shown: run.py's backfill treats a present
-            # v5_welcome_shown as implied consent, so leaving it True would
-            # silently re-grant consent on the next hook.
-            # Clearing it is also what re-triggers the data notice on the next
-            # session start, matching the message below.
+            # Clearing this one re-triggers the notice. Showing it is not consent.
             _measure_facade._write_config_flag("v5_welcome_shown", False)
-            print("Consent reset. Data notice will appear on next session start.")
+            if _measure_facade._read_config_flag("enterprise_consent_shown", None) is not False or _measure_facade._read_config_flag("v5_welcome_shown", False):
+                print("Consent was not reset: config.json is busy or not writable. Run it again.", file=_measure_facade.sys.stderr)
+                _measure_facade.sys.exit(1)
+            print("Consent reset. Data notice will appear on next session start. Hooks stay off until you run 'measure.py consent --grant'.")
         elif _measure_facade.sub == "--grant":
             _measure_facade._write_config_flag("enterprise_consent_shown", True)
+            if _measure_facade._read_config_flag("enterprise_consent_shown", None) is not True: _measure_facade.sys.exit("Consent was not granted: config.json is busy or not writable. Run it again.")
             print("Consent granted.")
         else:
             print(f"Usage: consent [--show|--reset|--grant]", file=_measure_facade.sys.stderr)
@@ -1131,9 +1131,11 @@ def main():
         _measure_facade.sys.exit(0 if _measure_facade.ok else 1)
     elif _measure_facade.args[0] == "keepwarm-disable":
         # Explicit opt-out from any state. Sets consent='declined'
-        # (terminal); a declined user is never re-asked and never pinged.
-        _measure_facade._, _measure_facade.msg = _measure_facade.keepwarm_disable()
+        # and turns keepwarm_auto off; only a later `keepwarm-decide set on` undoes it.
+        _measure_facade.ok, _measure_facade.msg = _measure_facade.keepwarm_disable()
         print(f"[Token Optimizer] {_measure_facade.msg}")
+        if not _measure_facade.ok:
+            _measure_facade.sys.exit(1)
     elif _measure_facade.args[0] == "keepwarm-consent-status":
         # Machine-readable gate inputs for the first-run ASK surface. The
         # TO skill / dashboard reads should_ask to decide whether to show the
@@ -1149,8 +1151,8 @@ def main():
             print(f"[Token Optimizer] keep-warm consent state: {_measure_facade.state}")
     elif _measure_facade.args[0] == "keepwarm-tick":
         # The keep-warm brain+trigger loop. Run by the scheduler every
-        # ~5min. Gates via keepwarm_gate() FIRST -- exits 0 silently when not
-        # allowed (subscription / unconsented / ping-process). Single-instance
+        # ~5min. scheduler_gate() decides first -- exits 0 silently when not
+        # allowed (no explicit yes, an off switch, ping-process). Single-instance
         # guarded; per-record isolated; fires the CLI ping for any 'ping'
         # decision. --dry-run prints decisions JSON without firing anything.
         _measure_facade.dry_run = "--dry-run" in _measure_facade.args
@@ -1180,7 +1182,7 @@ def main():
         _measure_facade.sys.exit(0)
     elif _measure_facade.args[0] == "keepwarm-scheduler":
         # Install/uninstall/status the keep-warm launchd interval agent.
-        # install REFUSES unless keepwarm_gate() allows (consent drives install);
+        # install REFUSES unless scheduler_gate() allows (a yes, or the default after its notice);
         # uninstall always works; status prints JSON. Fully decoupled from
         # the dashboard daemon (distinct label + own install lock; never touches
         # the dashboard plist/lock/regen loop).
@@ -2720,7 +2722,7 @@ def main():
         print("  python3 measure.py dashboard                           # Standalone dashboard (Trends + Health)")
         print("  python3 measure.py dashboard --coord-path PATH         # Full dashboard (after audit)")
         print("  python3 measure.py dashboard --serve [--port 8080]     # Serve over HTTP (headless)")
-        print("  python3 measure.py dashboard --serve --host 0.0.0.0   # Serve on all interfaces (remote access)")
+        print("  python3 measure.py dashboard --serve --host 0.0.0.0   # Listen on all interfaces (the page opens only at localhost; a network proxy can still forward it)")
         print("  python3 measure.py dashboard --quiet                   # Regenerate silently (for hooks)")
         print("  python3 measure.py health               # Check running session health")
         print("  python3 measure.py trends               # Usage trends (last 30 days)")

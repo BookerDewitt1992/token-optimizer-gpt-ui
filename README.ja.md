@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/cuts%20context%20waste-3fb950" alt="コンテキストの無駄を削減">
   <img src="https://img.shields.io/badge/survives%20compaction-checkpoint%20%2B%20restore-58a6ff" alt="圧縮を生き残る">
-  <img src="https://img.shields.io/badge/saves%20real%20%24-every%20session-2ea043" alt="毎セッション実際のドルを節約">
+  <img src="https://img.shields.io/badge/savings-API--equivalent%20value-2ea043" alt="節約額はAPI換算の価値で表示">
   <img src="https://img.shields.io/badge/live%20dashboard-tokens%20%2B%20%24%20%2B%20turns-8B5CF6?logo=chartdotjs&logoColor=white" alt="ライブダッシュボード">
   <img src="https://img.shields.io/badge/context%20quality-live%20score-blue" alt="ライブコンテキスト品質スコア">
   <img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="テスト合格">
@@ -51,7 +51,7 @@
 
 Token Optimizerは、AIコーディングアシスタントが無駄にするトークンを削り、セッションと圧縮(compaction)をまたいで仕事を生かし、毎ドルがどこに行ったかをライブダッシュボードで示します。**ほとんどは自動で動きます。インストールして監査を一度実行すれば、あとはフックが処理します。**
 
-**なぜHeadroomやRTKで済ませないのか?** どちらもコマンド出力を圧縮しますが、それはコンテキストの15〜25%しかカバーしません。Token Optimizerはそれに加えて残り75%をカバーします:膨張した設定、未使用のスキル、古いメモリ、圧縮ロス、モデルの誤ルーティング、振る舞いの無駄。すべての節約はキャッシュセーフで測定されます。ダッシュボードは毎セッション後に自動更新されます。
+**なぜHeadroomやRTKで済ませないのか?** どちらもコマンド出力を圧縮しますが、それはコンテキストの15〜25%しかカバーしません。Token Optimizerはそれに加えて残り75%をカバーします:膨張した設定、未使用のスキル、古いメモリ、圧縮ロス、モデルの誤ルーティング、振る舞いの無駄。節約はキャッシュセーフで、対象となるセッションについてAPI換算のドルで集計されます。定額プランでは返金ではなく利用枠の節約です。一部の行は推定値で、その旨を表示します。ダッシュボードは毎セッション後に自動更新されます。
 
 <p align="center">
   <a href="https://alexgreensh.github.io/token-optimizer/platforms/claude-code/"><img src="skills/token-optimizer/assets/platforms/claude-code.svg" width="96" alt="Claude Code"></a>
@@ -78,7 +78,7 @@ Devinがロードマップの次です。
 - 🗄️ **セッション継続性(Session Continuity)**: セッション間ヒント、コールドリジューム、チェックポイント採点
 - 📦 **アクティブ圧縮(Active Compression)**: 9機能、すべてデフォルトオン(delta diff、スケルトン、bash/検索圧縮、リーン出力ナッジ、品質ナッジ、ループ検出、アクティビティモード、意思決定抽出)
 - 📊 **品質スコアリング(Quality Scoring)**: 7シグナル、リアルタイム、S〜Fの文字等級
-- 🗃️ **セッションデータベース(Session Database)**: SQLite、15テーブル、完全な監査証跡、ゼロネットワーク
+- 🗃️ **セッションデータベース(Session Database)**: SQLite、15テーブル、完全な監査証跡、テレメトリなし
 - 🔍 **プログレッシブ開示(Progressive Disclosure)**: 大きな出力はアーカイブ、要求時に展開
 - 🧠 **コンテキストインテル要約(Context Intel Digest)**: 圧縮後の再読込なしの再位置づけ
 - 🔀 **モデルルーティングナッジ(Model Routing Nudges)**: タスクに合ったティアへ誘導
@@ -258,10 +258,10 @@ RTKとBoostは最初の面に到達します。Headroomは最初と3番目に到
 | キャッシュセーフ | 🟢 既存のコンテキストプレフィックスを変更しない | 🟡 プロキシモードが進行中を書き換え | 🟢 pre-shellのみ | 🟢 pre-shellのみ | 🟡 MCPオーバーヘッド | 🟢 |
 | ゼロベースラインコンテキストオーバーヘッド | 🟢 外部プロセス、コンテキスト注入なし | 🔴 指示を注入 | 🟢 シェルレベルのみ | 🟢 シェルレベルのみ | 🔴 MCPサーバーオーバーヘッド | 🟢 ネイティブ |
 | ゼロランタイム依存 | 🟢 純標準ライブラリ(Python/TypeScript) | 🟡 Python + Rust + オプションモデル | 🟢 単一Rustバイナリ | 🟢 単一バイナリ | 🟡 SQLiteアダプタが必要 | 🟢 N/A |
-| ゼロテレメトリ | 🟢 マシンから何も出ない | 🟡 `HEADROOM_TELEMETRY`オプトイン、デフォルトオフ | 🟡 オプトイン | 🔴 呼び出されたコマンド、コマンド引数、終了コード、期間、CI属性、IPを収集 | 🟡 様々 | 🟢 |
+| ゼロテレメトリ | 🟢 テレメトリなし、ローカル計測 | 🟡 `HEADROOM_TELEMETRY`オプトイン、デフォルトオフ | 🟡 オプトイン | 🔴 呼び出されたコマンド、コマンド引数、終了コード、期間、CI属性、IPを収集 | 🟡 様々 | 🟢 |
 | マルチプラットフォーム | 🟢 Claude Code、VS Code、Codex、OpenClaw、OpenCode、Hermes、Copilot、Cursor | 🟢 Claude Code、Cursor、Codex、Aider、Copilot | 🟢 15統合 | 🟡 Cursor、Claude Code、Copilot、Codex CLI | 🟢 17統合 | 🔴 Claude Codeのみ |
 | タスク別のモデルとeffortの助言 | 🟢 `route`がお金を使う前にタスクを計量 | — | — | — | — | — |
-| Keep-Warm(キャッシュTTLリフレッシュ) | 🟢 キャッシュ期限前のオプトインping、トリップワイヤー自動オフ | 🔴 | 🔴 | — | 🔴 | 🔴 |
+| Keep-Warm(キャッシュTTLリフレッシュ) | 🟢 通知後、24時間の予算内でデフォルトオン、トリップワイヤー自動オフ | 🔴 | 🔴 | — | 🔴 | 🔴 |
 | エンドツーエンドのタスク結果ベンチマーク | 🔴 出力トークンA/Bのみ | — | — | 🟢 ベンダーが同じ合格率と約12%低コストでTerminal-Bench 2.0を報告 | — | N/A |
 | 署名とチェックサム検証インストール | 🟢 リリースごとの`CHECKSUMS.sha256`、インストール時に検証、CI強制 | — | — | 🔴 インストーラはチェックサムも署名も検証しない | — | N/A |
 
@@ -404,7 +404,7 @@ python3 measure.py compression-stats --days 30
 
 ## セッションデータベース
 
-Token Optimizerが行うすべては2つのローカルSQLiteデータベースで支えられています。マシンから何も出ません。ゼロのネットワーク呼び出し。
+Token Optimizerの計測データはすべて、あなたのマシン上の2つのローカルSQLiteデータベースにあります。テレメトリは送信しません。
 
 <p align="center">
   <img src="skills/token-optimizer/assets/session-database-flow.svg" alt="セッションデータベースの流れ: ツール呼び出しが圧縮、アーカイブ、SQLiteに記録、取得可能" width="900">
@@ -504,7 +504,7 @@ Token Optimizerは**リーン出力ナッジ**でこれを自動的に処理し�
 
 品質スコアは2つを追跡します: **リソースヘルス**(退化の崖にどれだけ近いか)と**セッション効率**(あなたのトークンが有用な仕事をしているか)。SからFまでの文字等級がトリアージを即時にします。
 
-コンテキストが埋まるにつれ、品質は下がります。MRCRは256Kと1Mのコンテキスト間で93%から76%に下がります。ウィンドウが埋まるにつれAIは計測可能に馬鹿になります。品質スコアはそれがいつ起きるか正確に示します。
+このスコアはリソース圧力の指標です。コンテキストの充填、無駄、圧縮を読み取るもので、個々の回答の正確さは測りません。別のワークロードでの長文コンテキストのベンチマークが、圧力が重要な理由を示しています: MRCRは256Kと1Mの間で93%から76%に下がります。スコアは、セッションがその範囲に近づいていることを示します。
 
 ![実際のセッション品質の内訳](skills/token-optimizer/assets/quality-example.svg)
 
@@ -574,12 +574,12 @@ python3 measure.py setup-quality-bar --uninstall
 
 ### 無駄検出器
 
-11の自動検出器があなたのセッションパターンを分析:
+12の検出器: セッションレジストリ(`detectors/registry.py`)の10個と、コンテンツが届く場所で動く2つの独立したチェック(ReadフックのPDF取り込みと監査のWeb検索)です。
 
 | 検出器 | 何を捕捉するか |
 |---|---|
-| PDF/バイナリ摂取 | コンテキストを消費する大きなファイル |
-| Web検索オーバーヘッド | コンテキストにダンプされるweb結果が多すぎる |
+| PDF/バイナリ摂取(独立したチェック) | コンテキストを消費する大きなファイル |
+| Web検索オーバーヘッド(独立したチェック) | コンテキストにダンプされるweb結果が多すぎる |
 | 再試行チャーン | 同じツールをエラーで3回以上再試行 |
 | ツールカスケード | 3回以上の連続ツールエラー |
 | ルーピング | 繰り返される類似メッセージ |
@@ -589,15 +589,16 @@ python3 measure.py setup-quality-bar --uninstall
 | 無駄な思考 | 小さな編集に2倍を超える拡張思考 |
 | 出力の無駄 | 簡単な操作への冗長な応答 |
 | キャッシュ不安定 | プロンプトキャッシュを壊すCLAUDE.mdパターン |
+| Bashへの返信 | `!bash`やスラッシュコマンドの出力ごとのモデル返信(`respondToBashCommands`) |
 
 ### Keep-Warm
 
-API課金セッション向けのオプトイン機能。プロンプトキャッシュエントリが期限切れになる直前に小さなキャッシュ読み取りpingを発行し、TTLをリフレッシュします。再開時に払う1.25-2倍の再書き込みに対し、プレフィックスの約0.1倍のコスト。pingが自分のコストを賄わなくなるとトリップワイヤーが自動オフ。
+Claude Codeではデフォルトオン。API課金では24時間のローリング予算が$3.00(引き上げ可能)で、pingのたびに事前に確認します。処理中の応答が予算を超えることがあり、その後は自動pingが24時間停止します。サブスクリプションではドルではなくプラン枠を使います。自分でオンにした場合を除き、開始時に1行の通知を表示するまでpingは送りません。pingはプラン枠またはAPIクレジットを消費します。プロンプトキャッシュエントリが期限切れになる直前に小さなキャッシュ読み取りpingを発行し、TTLをリフレッシュします。再開時に払う1.25-2倍の再書き込みに対し、プレフィックスの約0.1倍のコスト。pingが自分のコストを賄わなくなるとトリップワイヤーが自動オフ。
 
 ```bash
-python3 measure.py keepwarm-enable          # オプトイン(API課金のみ)
+python3 measure.py keepwarm-decide set budget 3   # 24時間の予算(ドル)、0でオフ
 python3 measure.py keepwarm-report            # 正味節約、支出、トリップワイヤー状態
-python3 measure.py keepwarm-disable           # いつでもオプトアウト
+python3 measure.py keepwarm-decide set off        # いつでもオフ
 ```
 
 ### フリート監査器
@@ -620,7 +621,7 @@ python3 measure.py inject-routing              # 注入
 <details>
 <summary><b>🔒 コンテキスト品質を劣化させることがありますか?</b></summary>
 
-いいえ。構造的最適化は本当に未使用のコンポーネントのみを削除します。アクティブ圧縮の制御は単一のコマンドまたは環境変数で無効化できます。品質スコアリングシステムが劣化をリアルタイムで追跡します。
+いいえ。構造的最適化は本当に未使用のコンポーネントのみを削除します。アクティブ圧縮の制御は単一のコマンドまたは環境変数で無効化できます。品質スコアがコンテキストの圧力をリアルタイムで追跡します。
 
 </details>
 
@@ -634,14 +635,14 @@ python3 measure.py inject-routing              # 注入
 <details>
 <summary><b>📡 どこかにデータを送信しますか?</b></summary>
 
-分析なし、テレメトリエンドポイントなし、製品データはマシンから出ません。計測イベントはあなたが所有するローカルSQLiteの行です。ゼロのネットワーク呼び出し。
+分析なし、テレメトリエンドポイントなし、製品データはマシンから出ません。計測イベントはあなたが所有するローカルSQLiteの行です。Keep-Warmのpingは、オンのとき、ホストがモデルプロバイダーに送る通常のリクエストです。
 
 </details>
 
 <details>
 <summary><b>⚠️ セッションに害を与えることがありますか?</b></summary>
 
-いいえ。すべてのフックはフェイルオープン設計のノンブロッキングです。Token Optimizerのスクリプトがエラーになっても、コマンドは通常通り実行されます。
+いいえ。フックはフェイルオープンです。Token Optimizerのスクリプトがエラーになっても、コマンドは通常通り実行されます。設計上の置き換えが1つあります。変更のないファイルの再読み込みでは、ファイル全体の代わりに構造サマリが返ることがあります。`TOKEN_OPTIMIZER_READ_CACHE_MODE=shadow`でオフにできます。
 
 </details>
 

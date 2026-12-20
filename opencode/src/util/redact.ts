@@ -84,12 +84,41 @@ const PATTERNS: ([RegExp, string] | ((text: string) => string))[] = [
   // -p / -a flag letters are case-SENSITIVE in the source patterns (Python
   // (?-i:-p)); JS has no inline flag scoping, so the command names spell both
   // cases and the flags stay bare. mysql -p<inline>, mariadb/sshpass -p, redis-cli -a.
-  [/(\b[Mm][Yy][Ss][Qq][Ll]\s+.*?(?<!\S)-p\s*)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, "$1[REDACTED]"],
-  [/(\b(?:[Ss][Ss][Hh][Pp][Aa][Ss][Ss]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]).*?(?<!\S)-p\s*)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, "$1[REDACTED]"],
-  [/(\b[Rr][Ee][Dd][Ii][Ss]-[Cc][Ll][Ii].*?(?<!\S)-a\s+)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, "$1[REDACTED]"],
+  [/(\b[Mm][Yy][Ss][Qq][Ll]\s+(?!\s)(?:(?!\b[Mm][Yy][Ss][Qq][Ll]\s).)*?(?<!\S)-p\s*)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, "$1[REDACTED]"],
+  [/(\b(?:[Ss][Ss][Hh][Pp][Aa][Ss][Ss]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb])(?:(?!\b(?:[Ss][Ss][Hh][Pp][Aa][Ss][Ss]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb])).)*?(?<!\S)-p\s*)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, "$1[REDACTED]"],
+  [/(\b[Rr][Ee][Dd][Ii][Ss]-[Cc][Ll][Ii](?:(?!\b[Rr][Ee][Dd][Ii][Ss]-[Cc][Ll][Ii]).)*?(?<!\S)-a\s+)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, "$1[REDACTED]"],
 ];
 export function redact(text: string): string {
   let result = text;
   for (const step of PATTERNS) result = typeof step === "function" ? step(result) : result.replace(step[0], step[1]);
   return result;
+}
+
+/** Redacted text for a caller that keeps the first `limit` characters, or null when redaction failed.
+ * Port of redact_for_cut in skills/token-optimizer/scripts/path_privacy.py. Redact before the cut: a
+ * secret straddling the cap would be kept as a prefix no pattern matches. Redaction shrinks text, so
+ * the input ends where no secret can cross: at a line end (a cut PEM block is redacted to the end).
+ * With no line end in reach, only text that stays the same with either quote closed at the edge is
+ * kept, back to the last space. The input is bounded because two patterns are quadratic in a line. */
+export function redactForCut(text: string, limit: number, margin = 6000): string | null {
+  try {
+    const edge = limit + margin;
+    if (text.length <= edge) return redact(text);
+    const nl = text.indexOf("\n", edge);
+    const end = nl !== -1 && nl < edge + margin ? nl : -1;
+    if (end !== -1 || text.length <= edge + margin) return redact(end === -1 ? text : text.slice(0, end));
+    const window = text.slice(0, edge + margin);
+    let keep = Math.max(window.lastIndexOf(" "), window.lastIndexOf("\t"), window.lastIndexOf("\n")) + 1;
+    for (const close of ["", '"', "'"]) {
+      const safe = redact(window + close);
+      let same = 0;
+      const n = Math.min(window.length, safe.length);
+      while (same < n && window[same] === safe[same]) same++;
+      if (same === n) same = safe.length;
+      keep = Math.min(keep, same);
+    }
+    return window.slice(0, keep);
+  } catch {
+    return null;
+  }
 }

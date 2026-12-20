@@ -9,25 +9,10 @@ def _find_all_jsonl_files(days=None):
     if _measure_facade._use_codex_session_adapter():
         return _measure_facade.codex_session.find_all_jsonl_files(days if days is not None else 36500)
 
-    # Hermes (cross-platform universality): Hermes sessions live in
-    # ~/.hermes/state.db and are ingested into trends.db via hermes-rollup /
-    # _collect_hermes_sessions — they are NOT stored as ~/.claude/projects
-    # JSONL. Returning [] here keeps the JSONL fallback path of
-    # _collect_trends_data() (reached by the hermes-exempted `dashboard`
-    # command when trends.db is empty) from scanning ~/.claude, and is
-    # defense-in-depth for the dispatch-blocked scan subcommands.
-    if _measure_facade._use_hermes_session_adapter():
-        return []
-    # Antigravity sessions are read from ~/.gemini via antigravity-rollup and
-    # _collect_antigravity_sessions, never ~/.claude/projects JSONL.
-    if _measure_facade._use_antigravity_session_adapter():
-        return []
-
-    # Cursor (cross-platform universality, same as Hermes): sessions
-    # live in the hook tally and are ingested via cursor-rollup, not
-    # ~/.claude/projects JSONL. Returning [] keeps the JSONL fallback path of
-    # the cursor-exempted dashboard command from scanning ~/.claude.
-    if _measure_facade._use_cursor_session_adapter():
+    # These are Claude Code's transcripts. Every other runtime keeps its sessions
+    # in its own store and loads them through its own adapter, so it gets none,
+    # an unknown runtime included.
+    if _measure_facade.detect_runtime() != "claude":
         return []
 
     projects_base = _measure_facade.CLAUDE_DIR / "projects"
@@ -41,13 +26,17 @@ def _find_all_jsonl_files(days=None):
             continue
         for jf in project_dir.glob("*.jsonl"):
             try:
-                mtime = jf.stat().st_mtime
-                if mtime >= cutoff:
-                    results.append((jf, mtime, project_dir.name))
+                st = jf.stat()
+                if st.st_mtime >= cutoff:
+                    results.append((jf, st.st_mtime, project_dir.name, st.st_size))
             except OSError:
                 continue
-    results.sort(key=lambda x: ((_measure_facade := _compat.facade()), x[1])[1], reverse=True)
-    return results
+    # Newest first. Copies of one session can share an mtime (a copy that kept
+    # it, or a coarse clock tick on Windows), and the first one collected bills
+    # their shared requests, so a tie never falls to listing order: the larger
+    # copy (a resumed one holds its parent's history) goes first, then the path.
+    results.sort(key=lambda x: (x[1], x[3], str(x[0])), reverse=True)
+    return [r[:3] for r in results]
 
 
 def _find_subagent_jsonl_files(session_jsonl_path):
@@ -171,7 +160,7 @@ def _analyze_subagent_costs(session_jsonl_path, tier=None):
         chr_val = parsed.get("cache_hit_rate", 0)
         cache_read = _measure_facade._safe_int(total_input * chr_val)
         cost = _measure_facade._get_model_cost(dom_model, max(0, total_input - cache_read),
-                               parsed["total_output_tokens"], cache_read, 0, tier=tier)
+                               parsed["total_output_tokens"], cache_read, 0, tier=tier, as_of=parsed.get("first_ts"))
 
         agent_type = _measure_facade._extract_agent_type(sf)
         norm_model = _measure_facade._normalize_model_name(dom_model) or dom_model
@@ -260,9 +249,12 @@ def _extract_costly_prompts(jsonl_path, tier=None, top_n=None):
                         cr = _measure_facade._safe_int(usage.get("cache_read_input_tokens", 0))
                         cc = _measure_facade._safe_int(usage.get("cache_creation_input_tokens", 0))
                         model = _measure_facade._record_model(msg)
+                        billed = _measure_facade._billed_usage_parts(usage, model, tier=tier)
                         cost = _measure_facade._price_usage_parts(
-                            _measure_facade._billed_usage_parts(usage, model, tier=tier),
-                            tier=tier, per_request=True, ttl_split=False)
+                            billed, tier=tier, per_request=True, ttl_split=False, as_of=record.get("timestamp"))
+                        from . import dated_cards  # noqa: PLC0415
+                        if dated_cards.request_basis(_measure_facade, billed, record.get("timestamp")):
+                            pending_prompt["price_basis"] = dated_cards.UNKNOWN_DAY_BASIS
                         pending_prompt["tokens_in"] = inp + cr + cc
                         pending_prompt["tokens_out"] = out
                         pending_prompt["fresh_input"] = inp
@@ -645,8 +637,8 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
                 # orchestrator session that merely *watches* a delegate (running
                 # `outsourcerer.sh status/watch/result`, whose output echoes
                 # OSRC::PROGRESS) was itself misfiled as the delegation. That
-                # mislabelled 234 of a user's sessions holding 57% of all input
-                # tokens -- the longest human working sessions -- and pulled them
+                # mislabelled sessions (invented example: 10 holding 40% of input
+                # tokens) -- the longest human working sessions -- and pulled them
                 # out of the human pool the cost comparison runs on.
                 #
                 # Only `type == "user"` records count, and within them only real
@@ -1004,6 +996,7 @@ def parse_session_turns(filepath):
                 turn.get("output_tokens", 0),
                 turn.get("cache_read", 0),
                 turn.get("cache_creation", 0),
+                as_of=turn.get("timestamp"),
             )
             turn["cost_usd"] = round(cost, 6)
             turn["cost_source"] = "openai_api_pricing" if cost > 0 else "unavailable"
@@ -1084,7 +1077,9 @@ def parse_session_turns(filepath):
                     except (ValueError, TypeError):
                         pass
                 parts = _measure_facade._billed_usage_parts(usage, model, tier=tier)
-                cost = _measure_facade._price_usage_parts(parts, tier=tier, per_request=True)
+                cost = _measure_facade._price_usage_parts(parts, tier=tier, per_request=True, as_of=ts_str)
+                from . import dated_cards  # noqa: PLC0415
+                basis = dated_cards.request_basis(_measure_facade, parts, ts_str)
 
                 turn = {
                     "turn_index": turn_index,
@@ -1103,6 +1098,7 @@ def parse_session_turns(filepath):
                     # Stable across copies of one transcript: cache health
                     # dedupes a synced or copied session by it.
                     "request_id": req_key,
+                    **({"price_basis": basis} if basis else {}),
                 }
                 ctx_usage = _measure_facade._context_usage(usage)
                 if ctx_usage is not usage:
@@ -1144,7 +1140,7 @@ def parse_session_turns(filepath):
                                 old_model = part_model
                             merged_parts[index] = (old_model, old_buckets)
                     prior_turn["cost_usd"] = round(_measure_facade._price_usage_parts(
-                        merged_parts, tier=tier, per_request=True), 6)
+                        merged_parts, tier=tier, per_request=True, as_of=prior_turn.get("timestamp")), 6)
                     continue
                 turns.append(turn)
                 if req_key:
@@ -1513,7 +1509,9 @@ def _rebuild_aggregate_tables(conn):
                   COALESCE(SUM(output_tokens), 0),
                   COALESCE(SUM(duration_minutes), 0),
                   COALESCE(AVG(cache_hit_rate), 0),
-                  COALESCE(AVG(quality_score), 0),
+                  -- NULL, never 0, when no session that day was measured: an
+                  -- all-'?' day has no quality signal, not a zero score (#360).
+                  AVG(CASE WHEN quality_grade = '?' THEN NULL ELSE quality_score END),
                   SUBSTR('FDCBAS', MIN(NULLIF(INSTR('FDCBAS', quality_grade),0)),1)
            FROM session_activity
            GROUP BY date"""
@@ -1659,8 +1657,7 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
     Returns True when the row was updated. The rule is monotonic: Hermes's
     state.db message and token counters only grow during a session, so the new
     snapshot wins only when it is >= the stored row on every counter and > on
-    at least one. Quality and skills columns keep their own rules (they need a
-    rollup's live reading) and are not touched here.
+    at least one. Quality and skill counts are refreshed independently.
     """
     _measure_facade = _compat.facade()
     stored = conn.execute(
@@ -1688,7 +1685,7 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
                p95_call_gap_seconds = ?, subagents_json = ?, tool_calls_json = ?,
                model_usage_json = ?, all_model_usage_json = ?,
                model_usage_breakdown_json = ?, version = ?, topic = ?,
-               collected_at = ?
+               collected_at = ?, cost_usd = ?, cost_source = ?
            WHERE jsonl_path = ? AND COALESCE(message_count,0)<=? AND COALESCE(input_tokens,0)<=?
              AND COALESCE(output_tokens,0)<=? AND COALESCE(api_calls,0)<=?
              AND (COALESCE(message_count,0)<? OR COALESCE(input_tokens,0)<? OR COALESCE(output_tokens,0)<? OR COALESCE(api_calls,0)<?)""",
@@ -1712,6 +1709,9 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
             parsed.get("version"),
             parsed.get("topic"),
             _measure_facade.datetime.now().isoformat(),
+            # Totals moved, so the cost Hermes estimated for them moved too.
+            parsed.get("cost_usd", 0.0),
+            parsed.get("cost_source"),
             dedup_key,
         ) + new + new,
     )
@@ -1723,15 +1723,101 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
 def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
     """Collect Hermes sessions from state.db into the trends DB.
 
-    Mirrors collect_sessions() but sources rows from hermes_state.recent_sessions()
-    + hermes_session.normalize_session() instead of JSONL files.
+    Mirrors collect_sessions() on hermes_state.recent_sessions() + hermes_session.normalize_session().
     Uses session slug as the dedup key (jsonl_path column) so idempotent.
     """
+    def _merge_hermes_skills(*snapshots):
+        """Reconcile overlapping whole-session counters without adding them."""
+        merged = {}
+        for snapshot in snapshots:
+            if not isinstance(snapshot, dict):
+                continue
+            for name, count in snapshot.items():
+                if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                    merged[name] = max(merged.get(name, 0), count)
+        return merged
+
+
+    def _refresh_hermes_skills(conn, dedup_key, undated, dated):
+        if not undated and not dated:
+            return False
+        facade = _compat.facade()
+        row = conn.execute(
+            "SELECT skills_json,date,daily_usage_json,daily_metrics_json,first_activity_day,last_activity_day "
+            "FROM session_log WHERE jsonl_path = ?", (dedup_key,),
+        ).fetchone()
+        if row is None:
+            return False
+        stored, cohort_day, raw_usage, raw_metrics, first, last = row
+        metrics = facade._safe_json_dict(raw_metrics)
+        for entry in metrics.values():
+            if not isinstance(entry, dict):
+                continue
+            fallback = entry.pop("hermes_skill_fallback", None)
+            counts = entry.get("skills")
+            if isinstance(fallback, list) and isinstance(counts, dict):
+                for name in fallback:
+                    if isinstance(name, str):
+                        counts.pop(name, None)
+        for day, counts in dated.items():
+            entry = metrics.setdefault(day, {})
+            if not isinstance(entry, dict):
+                entry = metrics[day] = {}
+            entry["skills"] = _merge_hermes_skills(entry.get("skills"), counts)
+        observed = {}
+        for entry in metrics.values():
+            if isinstance(entry, dict):
+                for name, count in _merge_hermes_skills(entry.get("skills", {})).items():
+                    observed[name] = observed.get(name, 0) + count
+        merged = _merge_hermes_skills(facade._safe_json_dict(stored), undated, observed)
+        days = sorted({day for day in (first, last, cohort_day, *dated) if day})
+        if not days:
+            return False
+        cohort_day = cohort_day or days[-1]
+        # Keep one cohort fallback only for skills without timestamped evidence.
+        # Explicit empty maps stop the activity view from copying the whole-session
+        # count onto the cohort day when all the evidence is already dated.
+        cohort = metrics.setdefault(cohort_day, {})
+        if not isinstance(cohort, dict):
+            cohort = metrics[cohort_day] = {}
+        fallback = {name: count for name, count in merged.items() if name not in observed}
+        cohort["skills"] = _merge_hermes_skills(cohort.get("skills"), fallback)
+        if fallback:
+            cohort["hermes_skill_fallback"] = list(fallback)
+        values = (facade.json.dumps(merged), cohort_day, facade.json.dumps(metrics), days[0], days[-1])
+        if values == (stored, row[1], raw_metrics, first, last):
+            return False
+        changed = upgrade_drain_control.session_write(
+            conn, "UPDATE session_log SET skills_json=?,date=?,daily_metrics_json=?,first_activity_day=?,last_activity_day=? "
+            "WHERE jsonl_path=? AND skills_json IS ? AND date IS ? AND daily_usage_json IS ? "
+            "AND daily_metrics_json IS ? AND first_activity_day IS ? AND last_activity_day IS ?",
+            (*values, dedup_key, *row),
+        )
+        return changed is not None and changed.rowcount == 1
+
     _measure_facade = _compat.facade()
+    if _measure_facade.runtime_opted_out("hermes"): return 0
     import hermes_state as _hs  # noqa: PLC0415
 
     conn = _measure_facade._init_trends_db()
     try:
+        # Read Hermes first: a rebuild that wiped the trends DB before finding
+        # state.db absent, locked or empty lost every session for good (the
+        # Claude path has the same `rebuild and files` guard).
+        rows = _hs.recent_sessions(days=days)
+        skill_views = _hs.session_skill_views(days=days)
+        known_ids = {str(row.get("id") or "") for row in rows}
+        for session_id, buckets in skill_views.items():
+            if session_id not in known_ids and any(buckets):
+                row = _hs.get_session(session_id, live=True)
+                if row is not None:
+                    rows.append(row)
+        if not rows:
+            if not quiet:
+                print(f"No Hermes sessions found in the last {days} days."
+                      + (" Nothing rebuilt; stored history kept." if rebuild else ""))
+            return 0
+
         if rebuild:
             if not quiet:
                 print("[Token Optimizer] Rebuilding Hermes trends DB...")
@@ -1742,19 +1828,11 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             conn.execute("DELETE FROM model_daily")
             conn.execute("DELETE FROM skill_daily")
             conn.execute("DELETE FROM subagent_daily")
-            # Drop event tables too: their session_id/session_uuid references would
-            # otherwise dangle (no FK constraints) and silently inflate savings.
-            conn.execute("DELETE FROM savings_events")
-            conn.execute("DELETE FROM compression_events")
-            conn.execute("DELETE FROM counted_reread")
-            conn.commit()
+            # Hook-recorded savings stay: no state.db row can bring them back (R14).
+            # No commit here: the wipe and the re-insert are one transaction, so
+            # a failure part-way (or no usable row) rolls back to the old history.
 
-        rows = _hs.recent_sessions(days=days)
-        if not rows:
-            if not quiet:
-                print(f"No Hermes sessions found in the last {days} days.")
-            return 0
-
+        rollup_skills = _measure_facade.__dict__.get("_HERMES_ROLLUP_SKILLS", {})
         new_count = 0
         updated_count = 0
         for row in rows:
@@ -1763,11 +1841,9 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             parsed = _measure_facade.hermes_session.normalize_session(row, context_tokens=live_context_tokens)
             if not parsed:
                 continue
-            # Skill loads the plugin counted from Hermes's on_skill_lifecycle
-            # hook (state.db does not record them).
-            rollup_skills = _measure_facade.__dict__.get("_HERMES_ROLLUP_SKILLS", {}).get(session_id)
-            if rollup_skills:
-                parsed["skills_used"] = dict(rollup_skills)
+            buckets = skill_views.get(session_id, {})
+            dated = {day: counts for day, counts in buckets.items() if day}
+            undated = _merge_hermes_skills(buckets.get("", {}), rollup_skills.get(session_id, {}))
 
             slug = parsed.get("slug") or ""
             dedup_key = f"hermes:{slug}" if slug else None
@@ -1787,6 +1863,16 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
                 # session_log, so a refresh cannot double count.
                 if _measure_facade._hermes_refresh_session_totals(conn, dedup_key, parsed):
                     updated_count += 1
+                elif parsed.get("cost_usd") is not None:
+                    # Rows written before #379 have no cost and a finished
+                    # session's totals never move again, so backfill it once.
+                    filled = upgrade_drain_control.session_write(
+                        conn,
+                        "UPDATE session_log SET cost_usd=?, cost_source=? WHERE jsonl_path=? AND cost_usd IS NULL",
+                        (parsed["cost_usd"], parsed.get("cost_source"), dedup_key),
+                    )
+                    if filled is not None and filled.rowcount == 1:
+                        updated_count += 1
                 # A rollup carries the session's live occupancy, which an
                 # earlier mid-session collect could not see. Refresh the stored
                 # grade in place so the first write does not freeze a
@@ -1804,11 +1890,7 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
                         ),
                     )
                     updated_count += 1
-                if rollup_skills:
-                    conn.execute(
-                        "UPDATE session_log SET skills_json = ? WHERE jsonl_path = ?",
-                        (_measure_facade.json.dumps(parsed["skills_used"]), dedup_key),
-                    )
+                if _refresh_hermes_skills(conn, dedup_key, undated, dated):
                     updated_count += 1
                 continue
 
@@ -1831,8 +1913,9 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
                     avg_call_gap_seconds, max_call_gap_seconds, p95_call_gap_seconds,
                     skills_json, subagents_json, tool_calls_json, model_usage_json,
                     all_model_usage_json, model_usage_breakdown_json, version, slug, topic, collected_at,
-                    quality_score, quality_grade, stale_waste_tokens, platform)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    quality_score, quality_grade, stale_waste_tokens, platform,
+                    cost_usd, cost_source, credits)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     dedup_key, date, project_name,
                     parsed["duration_minutes"],
@@ -1861,13 +1944,22 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
                     parsed.get("quality_grade", "F"),
                     0,
                     "hermes",
+                    parsed.get("cost_usd", 0.0),
+                    parsed.get("cost_source"),
+                    parsed.get("credits"),
                 ),
             )
             if cur.rowcount != 1:
                 continue
             _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
+            _refresh_hermes_skills(conn, dedup_key, undated, dated)
             new_count += 1
 
+        if rebuild and new_count == 0:
+            conn.rollback()
+            if not quiet:
+                print("[Token Optimizer] No usable Hermes sessions; nothing rebuilt, stored history kept.")
+            return 0
         # Q2: only rebuild aggregates when rows were actually inserted or
         # refreshed (daily_stats carries avg_quality_score / worst_grade).
         if new_count > 0 or updated_count > 0:
@@ -2285,10 +2377,10 @@ def _collect_grok_sessions(days=None, quiet=None, rebuild=None):
     """Collect Grok Build sessions from $GROK_HOME/sessions into the trends DB.
 
     Mirrors _collect_copilot_sessions: dedup via the jsonl_path column
-    (``grok:<session-uuid>``), platform ``grok``, idempotent. Cost is
-    token-derived from the authoritative costUsdTicks field (not credits).
+    (``grok:<session-uuid>``), platform ``grok``, idempotent. Cost: the authoritative costUsdTicks field.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.runtime_opted_out("grok"): return 0
     import grok_state as _gs  # noqa: PLC0415
     import grok_session  # noqa: PLC0415
 
@@ -2506,8 +2598,7 @@ def _copilot_summary():
 def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
     """Collect Copilot sessions (CLI + VS Code planes) into the trends DB.
 
-    Mirrors _collect_hermes_sessions. The two planes are separate session
-    populations with distinct dedup keys — never merged, never summed.
+    Mirrors _collect_hermes_sessions. The two planes have distinct dedup keys: never merged or summed.
     Idempotent via the jsonl_path dedup column.
 
     TODO(dedup): the 28-column INSERT here and in _collect_hermes_sessions is
@@ -2515,6 +2606,7 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
     either collector (date resolution + dedup-key stay platform-specific).
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.runtime_opted_out("copilot"): return 0
     import copilot_state as _cps  # noqa: PLC0415
 
     try:
@@ -2862,10 +2954,10 @@ def _collect_cursor_sessions(days=None, quiet=None, rebuild=None):
     Mirrors _collect_copilot_sessions. The hook tally is authoritative for
     calls/turns/compactions/model/cwd/timestamps; tokens come from state.vscdb
     (best-effort) or a chars-over-four transcript estimate. Idempotent via the
-    jsonl_path dedup column (`cursor:<conversation_id>`), with in-place upgrade
-    via _insert_normalized_session.
+    jsonl_path dedup column (`cursor:<conversation_id>`), upgraded by _insert_normalized_session.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.runtime_opted_out("cursor"): return 0
     import cursor_state as _cst  # noqa: PLC0415
 
     try:
@@ -2950,9 +3042,10 @@ def _collect_cursor_sessions(days=None, quiet=None, rebuild=None):
 def _antigravity_restore_clean(value) -> str:
     """R22 filter: printable-only, single-line, 200-char cap.
 
-    Conversation titles and workspace paths are untrusted input injected into
-    the next session's context, so newlines/control chars are stripped and the
-    length is capped exactly like the Copilot continuity filter.
+    Conversation titles and workspace paths are untrusted input written to the
+    restore file, so newlines/control chars are stripped and the length is
+    capped exactly like the Copilot continuity filter. (The bridge never
+    injects them; see _write_antigravity_restore_context.)
     """
     _measure_facade = _compat.facade()
     text = str(value or "")
@@ -2961,36 +3054,34 @@ def _antigravity_restore_clean(value) -> str:
 
 
 def _write_antigravity_restore_context(sessions, quiet=None):
-    """Maintain the continuity file the PreInvocation hook injects.
+    """Maintain the continuity file the Antigravity restore hooks read.
 
-    Summarizes the most recent completed Antigravity session so a new session
-    starts grounded. Capped well under the bridge's 16KB read limit.
+    Records the most recently active Antigravity session, crashed or not, as
+    a one-way workspace id and whether it ended without a clean shutdown.
+    No title, path or model is written: the bridge needs only to match the
+    folder and read the flag, and injects one fixed sentence. Keep the
+    ``- Workspace id:`` and ``- NOTE:`` line shapes in step with
+    ``antigravity_hook_bridge._parse_restore``.
     """
     _measure_facade = _compat.facade()
     try:
+        from antigravity_hook_bridge import _INCOMPLETE_LINE, _WORKSPACE_ID_PREFIX, workspace_id  # noqa: PLC0415
         from runtime_env import antigravity_home  # noqa: PLC0415
 
-        complete = [s for s in sessions if not s.get("incomplete")]
-        pool = complete or sessions
-        if not pool:
+        if not sessions:
             return
-        latest = max(
-            pool,
-            key=lambda s: ((_measure_facade := _compat.facade()), (s.get("first_ts") is not None, s.get("first_ts") or ""))[1],
-        )
 
+        def activity(s):
+            stamp = s.get("last_ts") or s.get("first_ts")
+            return (stamp is not None, str(stamp or ""))
+
+        latest = max(sessions, key=activity)
         lines = ["[Token Optimizer] Continuity from your previous Antigravity session:"]
-        if latest.get("topic"):
-            lines.append(f"- Topic: {_measure_facade._antigravity_restore_clean(latest['topic'])}")
-        if latest.get("cwd"):
-            lines.append(f"- Working dir: {_measure_facade._antigravity_restore_clean(latest['cwd'])}")
-        lines.append(
-            f"- Model: {_measure_facade._antigravity_restore_clean(latest.get('model', 'unknown'))}; "
-            f"{latest.get('total_input_tokens', 0):,} in / "
-            f"{latest.get('total_output_tokens', 0):,} out tokens"
-        )
+        ident = workspace_id(latest.get("cwd"))
+        if ident:
+            lines.append(f"{_WORKSPACE_ID_PREFIX} {ident}")
         if latest.get("incomplete"):
-            lines.append("- NOTE: that session ended without a clean shutdown (crash/kill).")
+            lines.append(_INCOMPLETE_LINE)
 
         path = antigravity_home() / "token-optimizer" / "restore-context.md"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3017,12 +3108,18 @@ def _price_antigravity_session(session):
     _measure_facade = _compat.facade()
     if session.get("cost_source") != "antigravity_list_price_estimate":
         return
+    from . import dated_cards  # noqa: PLC0415
     breakdown = session.get("model_usage_breakdown") or {}
-    session["cost_usd"] = sum(
+    # A generation carries no time of its own, only the session's first and last
+    # step: priced exactly when that span sits on one card, else disclosed.
+    session["cost_usd"], basis = dated_cards.span_cost(_measure_facade, list(breakdown), session.get("first_ts"),
+                                                       session.get("last_ts"), lambda as_of: sum(
         _measure_facade._get_model_cost(model, part.get("fresh_input", 0), part.get("output", 0),
-                        cache_read=part.get("cache_read", 0), per_request=bool(parts.get("requests")))
+                        cache_read=part.get("cache_read", 0), per_request=bool(parts.get("requests")), as_of=as_of)
         for model, parts in breakdown.items() for part in (parts.get("requests") or [parts])
-    )
+    ))
+    if basis:
+        session["price_basis"] = basis
     if any(not _measure_facade._is_priced_model(model) for model in breakdown):
         session["cost_source"] = "antigravity_list_price_partial"
 
@@ -3113,13 +3210,13 @@ def _collect_antigravity_sessions(days=None, quiet=None, rebuild=None):
         consent = False
         if consent_path.is_file():
             cfg = _measure_facade.json.loads(consent_path.read_text(encoding="utf-8"))
-            consent = bool(isinstance(cfg, dict) and cfg.get("antigravity_consent"))
+            consent = bool(isinstance(cfg, dict) and cfg.get("antigravity_consent") and cfg.get("enterprise_consent_shown") is not False)
     except (OSError, _measure_facade.json.JSONDecodeError, ValueError):
         consent = False
     if not consent:
         if not quiet:
-            print("[Token Optimizer] Antigravity data collection is consent-gated; "
-                  "run `bash install.sh --antigravity` to record consent.")
+            print("[Token Optimizer] Antigravity data collection is consent-gated; run `measure.py consent --grant` after a reset, or "
+                  "`bash install.sh --antigravity` to record consent.")
         return 0
 
     try:
@@ -3596,17 +3693,29 @@ def _parsed_net_of_ledger(parsed, ledger):
 
 def _stale_usage_row_paths(conn):
     """Transcript paths of stored rows written before the current usage
-    attribution. Collect re-parses them from their transcript, so a row that
-    over-counted repeated requests corrects itself; a row whose transcript is
-    gone is never visited and keeps its stored numbers."""
+    attribution or message rule. Collect re-parses them from their transcript,
+    within its per-pass caps and newest transcript first, so a row that
+    over-counted repeated requests or replayed replies corrects itself; a row
+    whose transcript is gone is never visited and keeps its stored numbers (on
+    the current side its messages then count as missing unless it shares no
+    request with another session; see upgrade_drain_control)."""
     _measure_facade = _compat.facade()
+    upgrade_drain_control.stamp_unshared_messages(_measure_facade, conn)
     try:
-        return {str(r[0]) for r in conn.execute(
+        stale = {str(r[0]) for r in conn.execute(
             "SELECT jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL "
             "AND (usage_parser_version IS NULL OR usage_parser_version < ?)",
             (_measure_facade._USAGE_PARSER_VERSION,))}
     except _measure_facade.sqlite3.Error:
         return set()
+    try:
+        from session_activity import MESSAGES_VERSION
+        stale |= {str(r[0]) for r in conn.execute(
+            "SELECT jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL "
+            "AND COALESCE(messages_version, 0) < ?", (MESSAGES_VERSION,))}
+    except _measure_facade.sqlite3.Error:
+        pass
+    return stale
 
 
 def _stamp_usage_parser_version(conn, filepath):
@@ -3617,6 +3726,12 @@ def _stamp_usage_parser_version(conn, filepath):
         upgrade_drain_control.session_write(conn,
             "UPDATE session_log SET usage_parser_version = ? WHERE jsonl_path = ?",
             (_measure_facade._USAGE_PARSER_VERSION, str(filepath)))
+    except _measure_facade.sqlite3.Error:
+        pass
+    try:
+        from session_activity import MESSAGES_VERSION
+        upgrade_drain_control.session_write(conn,
+            "UPDATE session_log SET messages_version = ? WHERE jsonl_path = ?", (MESSAGES_VERSION, str(filepath)))
     except _measure_facade.sqlite3.Error:
         pass
 
@@ -3725,6 +3840,9 @@ def _session_activity_evidence(filepath, parsed=None, subagent_files=None, conn=
             if counted or own:
                 net_merged = _measure_facade._net_of_counted(merged, counted, own)
                 parent_parsed = _measure_facade._parsed_net_of_counted(parsed, counted, own)
+                from session_activity import net_replayed_messages
+                metrics = net_replayed_messages(metrics, parsed.get("request_usage"),
+                                                parent_parsed.get("request_usage"), _measure_facade._request_base_key)
             if _measure_facade._stable_hash63(owner_id) in live_owners:
                 retained = _measure_facade._retained_requests(conn, owner_id, merged)
                 if retained:
@@ -4062,10 +4180,21 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     """Parse new JSONL files and insert into SQLite. Zero token cost.
 
     Refreshes changed files in place. Safe to run repeatedly.
-    With rebuild=True, drops and re-collects all data (e.g., after a
-    measurement fix such as model attribution).
+    With rebuild=True, drops and re-collects all data (e.g., after a measurement fix).
     """
     _measure_facade = _compat.facade()
+    if rebuild and _measure_facade.runtime_opted_out(_measure_facade.detect_runtime()): return 0  # drops nothing
+    from . import install_baseline, own_price_card
+    install_baseline.drop_leaked(_measure_facade)
+    if rebuild and _measure_facade.detect_runtime() not in ("claude", "codex"):
+        # It may have been frozen from rows this rebuild drops; the next figure freezes it again.
+        # Only this runtime's file: one stamped by another runtime stays on disk.
+        try:
+            anchor = _measure_facade.SNAPSHOT_DIR / "workload_anchor.json"
+            frozen = _measure_facade.json.loads(anchor.read_text(encoding="utf-8"))
+            if not isinstance(frozen, dict) or frozen.get("runtime") in (None, _measure_facade.detect_runtime()):
+                if own_price_card.park_foreign(_measure_facade, anchor): anchor.unlink(missing_ok=True)
+        except (OSError, ValueError): pass
     if _measure_facade._use_hermes_session_adapter():
         return _measure_facade._collect_hermes_sessions(days=days, quiet=quiet, rebuild=rebuild)
 
@@ -4083,8 +4212,9 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
 
     conn = _measure_facade._init_trends_db()
     _session_log_has_origin = bool(_measure_facade._origin_insert_parts(conn, "session_log")[0])
-    _session_log_has_usage_version = "usage_parser_version" in {
-        r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
+    _session_log_columns = {r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
+    _session_log_has_usage_version = "usage_parser_version" in _session_log_columns
+    _session_log_has_messages_version = "messages_version" in _session_log_columns
 
     # Capture the existing comparison before refreshing historical session rows.
     # The user's baseline must not move as collection catches up.
@@ -4104,7 +4234,8 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         _measure_facade._migrate_streaming_dedup(conn, quiet=quiet)
         rebuild = True  # force re-parse of all sessions
 
-    if rebuild:
+    files = _measure_facade._find_all_jsonl_files(None)
+    if rebuild and files:
         if not quiet:
             print("[Token Optimizer] Rebuilding trends DB (re-parsing all sessions)...")
         # Mark version FIRST so a killed process doesn't re-trigger
@@ -4116,14 +4247,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         conn.execute("DELETE FROM model_daily")
         conn.execute("DELETE FROM skill_daily")
         conn.execute("DELETE FROM subagent_daily")
-        # Drop event tables too: their session_id/session_uuid references would
-        # otherwise dangle (no FK constraints) and silently inflate savings.
-        conn.execute("DELETE FROM savings_events")
-        conn.execute("DELETE FROM compression_events")
-        conn.execute("DELETE FROM counted_reread")
+        # Hook-recorded savings stay: no transcript can bring them back (R14).
         conn.commit()
-    files = _measure_facade._find_all_jsonl_files(None)
     if not files:
+        upgrade_drain_control.stamp_unshared_messages(_measure_facade, conn)  # needs no transcript; otherwise run with the stale rows below
         if not quiet:
             print(f"No session logs found in the last {days} days.")
         conn.close()
@@ -4225,6 +4352,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         # longer streamed reply) is left out of this one; this session adds only
         # the difference, so the sessions together hold each request's largest usage.
         counted, retained, own_shares = {}, {}, {}
+        raw_requests = parsed.get("request_usage")
         if merged is not None:
             if _measure_facade._stable_hash63(owner_id) in live_owners:
                 retained = _measure_facade._retained_requests(conn, owner_id, merged)
@@ -4239,6 +4367,9 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             if counted or own_shares:
                 merged = _measure_facade._net_of_counted(merged, counted, own_shares)
                 parsed = _measure_facade._parsed_net_of_counted(parsed, counted, own_shares)
+                from session_activity import net_replayed_messages
+                session_daily_metrics = net_replayed_messages(
+                    session_daily_metrics, raw_requests, parsed.get("request_usage"), _measure_facade._request_base_key)
             if retained:
                 merged = {**merged, **retained}
                 parsed = _measure_facade._parsed_with_requests(
@@ -4338,6 +4469,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             o_mark += ", ?"
             o_val += (_measure_facade._USAGE_PARSER_VERSION,)
             o_upd += ",\n               usage_parser_version=excluded.usage_parser_version"
+        if _session_log_has_messages_version:
+            from session_activity import MESSAGES_VERSION
+            o_col, o_mark, o_val = o_col + ", messages_version", o_mark + ", ?", o_val + (MESSAGES_VERSION,)
+            o_upd += ",\n               messages_version=excluded.messages_version"
         cur = upgrade_drain_control.session_write(conn,
             """INSERT INTO session_log
                (jsonl_path, date, project, duration_minutes, input_tokens,
@@ -4412,7 +4547,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 parsed.get("slug"),
                 parsed.get("topic"),
                 collection_started,
-                sq["score"],
+                # Unmeasured sessions (grade "?") store NULL, never the
+                # scorer's fallback (last_measured_score, default 100): a
+                # stored 100 read as a perfect score in every average (#360).
+                sq["score"] if sq.get("measured") else None,
                 sq["grade"],
                 int(stale_waste or 0),
                 1 if parsed.get("is_sidechain") else 0,
@@ -4675,16 +4813,17 @@ def _price_session_row(sr, pricing_tier):
     # Main-thread cost from the stored session breakdown. Used as-is for rows
     # without per-day data (non-JSONL adapters, transcript gone).
     split = bool(cache_create_1h or cache_create_5m)
-    session_cost = _measure_facade._cost_from_model_breakdown(mb, tier=pricing_tier,
+    row_day = sr["date"] if "date" in sr.keys() else None
+    session_cost = _measure_facade._cost_from_model_breakdown(mb, tier=pricing_tier, as_of=row_day,
                                                cache_create_1h=cache_create_1h if split else None,
                                                cache_create_5m=cache_create_5m if split else None)
     if session_cost == 0.0:
         # Use the stored 1h/5m split when available; fall back to 5m-only rate otherwise.
         if split:
             session_cost = _measure_facade._get_model_cost(dom_model, uncached_est, out_total, cache_read_est, cache_create_total,
-                                           tier=pricing_tier, cache_create_1h=cache_create_1h, cache_create_5m=cache_create_5m)
+                                           tier=pricing_tier, cache_create_1h=cache_create_1h, cache_create_5m=cache_create_5m, as_of=row_day)
         else:
-            session_cost = _measure_facade._get_model_cost(dom_model, uncached_est, out_total, cache_read_est, cache_create_total, tier=pricing_tier)
+            session_cost = _measure_facade._get_model_cost(dom_model, uncached_est, out_total, cache_read_est, cache_create_total, tier=pricing_tier, as_of=row_day)
     if session_cost == 0.0 and session_priced_tokens == 0 and session_unpriced_tokens == 0 and (inp_total or out_total):
         session_unpriced_tokens = inp_total + out_total
 
@@ -4701,7 +4840,7 @@ def _price_session_row(sr, pricing_tier):
             _measure_facade._merge_daily_usage(by_day.setdefault(day, {}), {"_": day_mb})
         for day in sorted(by_day):
             day_mb = by_day[day].get("_", {})
-            day_cost = _measure_facade._cost_from_model_breakdown(day_mb, tier=pricing_tier)
+            day_cost = _measure_facade._cost_from_model_breakdown(day_mb, tier=pricing_tier, as_of=day)
             day_priced, day_unpriced = _measure_facade._session_price_buckets(day_mb, pricing_tier)
             day_in = sum(
                 int(p.get("fresh_input") or 0) + int(p.get("cache_read") or 0) + int(p.get("cache_create") or 0)
@@ -4709,8 +4848,8 @@ def _price_session_row(sr, pricing_tier):
             day_out = sum(int(p.get("output") or 0) for p in day_mb.values() if isinstance(p, dict))
             slices.append([day, day_cost, day_priced, day_unpriced, day_in, day_out])
         total_cost = sum(
-                _measure_facade._cost_from_model_breakdown(models, tier=pricing_tier)
-                for models in du.values() if isinstance(models, dict))
+                _measure_facade._cost_from_model_breakdown(models, tier=pricing_tier, as_of=day if day in valid_days else row_day)
+                for day, models in du.items() if isinstance(models, dict))
     else:
         total_cost = session_cost
         slices = []  # A lifetime estimate has no dated-window placement.

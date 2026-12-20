@@ -1,9 +1,9 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat
+from . import _compat, dated_cards
 
 
-def _input_and_cached_read_rates(model):
+def _input_and_cached_read_rates(model, as_of=None):
     """Return (input_rate, cached_read_rate) per-MTok for OpenAI/Gemini/code review
     automatic-discount models, or None if the model isn't a priced non-Claude one.
 
@@ -14,11 +14,11 @@ def _input_and_cached_read_rates(model):
     _measure_facade = _compat.facade()
     key = _measure_facade._normalize_openai_model_name(model)
     if key:
-        r = _measure_facade.OPENAI_MODEL_PRICING[key]
+        r = dated_cards.card_on(_measure_facade, key, _measure_facade.OPENAI_MODEL_PRICING[key], as_of)
         return r["input"], r.get("cache_read", r["input"])
     key = _measure_facade._normalize_gemini_model_name(model)
     if key:
-        r = _measure_facade.GEMINI_MODEL_PRICING[key]
+        r = dated_cards.card_on(_measure_facade, key, _measure_facade.GEMINI_MODEL_PRICING[key], as_of)
         return r["input"], r.get("cache_read", r["input"])
     value = _measure_facade._strip_provider_prefixes(model) if model else ""
     if value.startswith("deepseek"):
@@ -174,61 +174,38 @@ def _get_cache_ttl_waste(days=None, collect_sessions=None):
     rebuild_ttl = {}      # provider key -> profile TTL, used when no split is logged
     candidate_floor = 300  # scan at the shortest TTL; the observed boundary filters later
 
+    from . import ttl_file_memo
     for filepath in files:
-        try:
-            turns = parse_fn(filepath)
-        except Exception:
-            continue
-        if not turns:
+        facts = ttl_file_memo.summary(_measure_facade, filepath, parse_fn, runtime, tier_data, candidate_floor)
+        if facts is None:
             continue
         scanned_sessions += 1
-
-        # Resolve the session's dominant model -> cache profile.
-        model = _measure_facade._dominant_turn_model(turns)
-        prof_key, profile = _measure_facade._resolve_cache_profile(model, runtime=runtime)
-        kind = profile["cache_kind"]
+        prof_key, profile, kind = facts["prof_key"], facts["profile"], facts["kind"]
         prov = _prov(prof_key, profile)
         prov["sessions"] += 1
-
-        # Track overall hit-rate across all scanned sessions (every cache_kind).
-        for turn in turns:
-            cr = int(turn.get("cache_read", 0) or 0)
-            cc = int(turn.get("cache_creation", 0) or 0)
-            total_cache_read += cr
-            total_full_input += cr + cc + int(turn.get("input_tokens", 0) or 0)
-
+        # Overall hit-rate across all scanned sessions (every cache_kind).
+        total_cache_read += facts["cache_read"]
+        total_full_input += facts["full_input"]
         if kind == "none":
             no_cache_sessions += 1
             continue
-
-        detail_out = {} if collect_sessions else None
         if kind == "explicit_ttl":
             split = ttl_split.setdefault(prof_key, [0, 0])
-            for turn in turns:
-                if cutoff_ts is not None:
-                    turn_ts = _measure_facade._keepwarm_iso_to_epoch(turn.get("timestamp"))
-                    if turn_ts is None or turn_ts < cutoff_ts:
-                        continue
-                split[0] += int(turn.get("cache_creation_1h", 0) or 0)
-                split[1] += int(turn.get("cache_creation_5m", 0) or 0)
-            # W5: pass the already-resolved dominant model. Candidates are kept
-            # at the shortest TTL; the user's observed TTL filters them below.
-            found = []
-            _measure_facade._detect_explicit_ttl(
-                turns, tier_data, profile, dominant_model=model,
-                boundary=min(candidate_floor, profile.get("effective_ttl_seconds") or candidate_floor),
-                cutoff_ts=cutoff_ts, events_out=found)
+            h1, m5 = ttl_file_memo.split_in_window(facts, cutoff_ts)
+            split[0] += h1
+            split[1] += m5
+            # Candidates are kept at the shortest TTL; the user's observed TTL
+            # filters them below.
+            found = ttl_file_memo.events_in_window(facts, cutoff_ts)
             rebuild_ttl.setdefault(prof_key, profile.get("effective_ttl_seconds") or 3600)
             for event in found:
                 event["session"] = str(filepath)
                 event["recoverable_kind"] = profile.get("recoverable_kind", "avoidable_behavioral")
             rebuild_events.setdefault(prof_key, []).extend(found)
             continue
-        else:  # automatic_discount or explicit_storage
-            # W2: pass the dominant model so turns missing their own `model` fall
-            # back to it for rate lookup instead of being dropped.
-            sw_tokens, sw_cost, recoverable, had = _measure_facade._detect_automatic_collapse(
-                turns, profile, dominant_model=model, detail_out=detail_out)
+        # automatic_discount or explicit_storage
+        sw_tokens, sw_cost, recoverable, had = facts["collapse"]
+        detail_out = {"max_gap": facts["max_gap"]}
 
         if had:
             prov["affected_sessions"] += 1
@@ -913,7 +890,7 @@ def keepwarm_mark_asked():
 
 def keepwarm_enable(env=None, claude_json_path=None, settings_path=None, limits_lab=None):
     """Keep user preferences untouched until the release safety pause is lifted."""
-    return False, "Keep-warm: paused while we prove it is safe and saves you money"
+    return False, "Keep-warm was not turned on: keepwarm-enable is paused. Use measure.py keepwarm-decide set on"
 
 
 def _keepwarm_enable_install_scheduler():
@@ -948,10 +925,13 @@ def keepwarm_disable():
     and is never pinged regardless of billing mode. Returns (True, message).
     """
     _measure_facade = _compat.facade()
-    _measure_facade._keepwarm_set_consent("declined")
+    from . import keepwarm_auto
+    if (not keepwarm_auto.disable(_measure_facade) or _measure_facade.keepwarm_consent() != "declined"
+            or _measure_facade._read_config_flag("keepwarm_auto", None) is not False):
+        return (False, "Keep-warm could not be disabled: the choice was not saved. Try again.")
     return (True, (
-        "Keep-warm disabled. No pings will fire and you won't be asked again. "
-        "Re-run keepwarm-enable any time to opt back in."
+        "Keep-warm disabled. No pings will fire, in session or headless, and you won't be asked again. "
+        "Turn it back on any time with measure.py keepwarm-decide set on."
     ))
 
 
@@ -1543,7 +1523,8 @@ def keepwarm_scheduler_install(gate=None, quiet=None):
     if not allowed:
         return (False, (
             f"Keep-warm scheduler not installed: gate refused ({reason}). "
-            "Check the kill switch, opt-out and tripwire."))
+            "Keep-warm starts after its notice was shown at a session start, or with measure.py keepwarm-decide set on. "
+            "Also check the kill switch, opt-out and tripwire."))
     system = _measure_facade._normalized_platform()
     if system == "Linux":
         with _measure_facade._keepwarm_scheduler_install_lock() as acquired:
@@ -3400,7 +3381,7 @@ def keepwarm_spend_summary(days=None, now=None, rows=None):
         st = r.get("status")
         sid = r.get("session_id") or "unknown"
         if st in ("ok", "error", "timeout"):
-            c = float(r.get("cost_usd", 0.0) or 0.0)
+            c = float(r.get("cost_usd", 0.0) or r.get("fallback_cost_usd", 0.0) or 0.0)
             if c <= 0 and r.get("prefix_proxy"):
                 c = _measure_facade._keepwarm_ping_cost_est(r["prefix_proxy"], r.get("model"))
             spend += c
@@ -4086,7 +4067,7 @@ def keepwarm_report(days=None, now=None):
         "has_pings": has_pings,
         "empty_state": (
             None if has_pings else
-            "Keep-warm: paused while we prove it is safe and saves you money"),
+            "Keep-warm: no automatic pings yet. State: keepwarm-decide status"),
     }
 
 
@@ -4121,7 +4102,7 @@ def keepwarm_cache_health_block(days=None, now=None):
         }
     if rep is None:
         return {"state": "paused", "runtime": runtime,
-                "note": "Keep-warm: paused while we prove it is safe and saves you money"}
+                "note": "Keep-warm: no automatic pings yet. State: keepwarm-decide status"}
 
     tw_mode = rep["tripwire_mode"]
     if tw_mode == "off":
@@ -4134,7 +4115,7 @@ def keepwarm_cache_health_block(days=None, now=None):
         state = "off-subscription"
 
     block = {
-        "state": "paused", "note": "Keep-warm: paused while we prove it is safe and saves you money", "gate_reason": rep["gate_reason"], "pings_7d": rep["window_7d"]["pings"],
+        "state": "paused", "note": "Keep-warm: no automatic pings yet. State: keepwarm-decide status", "gate_reason": rep["gate_reason"], "pings_7d": rep["window_7d"]["pings"],
         "mode": rep["mode"],
         "billing": rep["billing"],
         "consent": rep["consent"],
@@ -4970,14 +4951,15 @@ def subagent_cache_payoff(days=None, now=None, since_ts=None,
 
         tier = _measure_facade._load_pricing_tier()
 
-        def _price(model, tokens):
+        def _price(model, tokens, when):
             _measure_facade = _compat.facade()
             mdl = model if _measure_facade._is_priced_model(model, tier) else _measure_facade._default_model_for_runtime()
+            day = dated_cards.pricing_day(_measure_facade, mdl, when)
             write_5m = _measure_facade._get_model_cost(mdl, 0, 0, 0, int(tokens), tier=tier,
-                                       cache_create_1h=0, cache_create_5m=int(tokens))
-            read = _measure_facade._get_model_cost(mdl, 0, 0, int(tokens), 0, tier=tier)
+                                       cache_create_1h=0, cache_create_5m=int(tokens), as_of=day)
+            read = _measure_facade._get_model_cost(mdl, 0, 0, int(tokens), 0, tier=tier, as_of=day)
             write_1h = _measure_facade._get_model_cost(mdl, 0, 0, 0, int(tokens), tier=tier,
-                                       cache_create_1h=int(tokens), cache_create_5m=0)
+                                       cache_create_1h=int(tokens), cache_create_5m=0, as_of=day)
             return write_5m, read, write_1h
 
         # 1. Collect spawns (one sidechain transcript = one spawn) into groups.
@@ -5069,13 +5051,13 @@ def subagent_cache_payoff(days=None, now=None, since_ts=None,
                     if cc5 > 0:
                         writes_5m += 1
                         tokens_5m += cc5
-                        w5, rd, w1 = _price(r["model"], cc5)
+                        w5, rd, w1 = _price(r["model"], cc5, ts)
                         extra_usd += w1 - w5
                         if in_gap:
                             credited = min(cc5, shared) if is_first else cc5
                             if credited > 0:
                                 would_reads += 1
-                                cw5, crd, _cw1 = _price(r["model"], credited)
+                                cw5, crd, _cw1 = _price(r["model"], credited, ts)
                                 savings_usd += cw5 - crd
                                 if is_first:
                                     across_tokens += credited
@@ -5084,12 +5066,12 @@ def subagent_cache_payoff(days=None, now=None, since_ts=None,
                     if cc1 > 0:
                         writes_1h += 1
                         tokens_1h += cc1
-                        w5, rd, w1 = _price(r["model"], cc1)
+                        w5, rd, w1 = _price(r["model"], cc1, ts)
                         extra_usd += w1 - w5
                     if regime_1h and cr > 0 and in_gap:
                         realized_reads += 1
                         realized_tokens += cr
-                        w5, rd, _w1 = _price(r["model"], cr)
+                        w5, rd, _w1 = _price(r["model"], cr, ts)
                         savings_usd += w5 - rd
                 if cc5 > 0 or cc1 > 0:
                     last_write_regime = "1h" if cc1 > 0 else "5m"

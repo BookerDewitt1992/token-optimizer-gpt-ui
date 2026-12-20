@@ -63,12 +63,14 @@ exports.clearCache = clearCache;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
+const crypto_1 = require("crypto");
 const v5_features_1 = require("./v5-features");
 const telemetry_1 = require("./telemetry");
 const delta_diff_1 = require("./delta-diff");
 const token_estimate_1 = require("./token-estimate");
 const redact_1 = require("./redact");
 const event_pricing_1 = require("./event-pricing");
+const host_tools_1 = require("./host-tools");
 // ---------------------------------------------------------------------------
 // Savings event log (U-B + U-G, JSONL append, mirrors Python savings_events)
 // ---------------------------------------------------------------------------
@@ -95,7 +97,7 @@ function logSavingsEvent(eventType, tokensSaved, sessionId, detail, pricing) {
         const eventDir = path.join(root, "token-optimizer");
         const session = (0, event_pricing_1.loadSavingsSessions)(root).get(sessionId) ?? (pricing?.model ? { model: pricing.model } : undefined);
         const tokenClass = (0, event_pricing_1.savingsEventClass)(pricing?.tokenClass);
-        const priced = (0, event_pricing_1.priceSavingsEvent)(tokensSaved, eventType, session, root, tokenClass);
+        const priced = (0, event_pricing_1.priceSavingsEvent)(tokensSaved, eventType, session, root, tokenClass, new Date().toISOString());
         const row = JSON.stringify({
             timestamp: new Date().toISOString(),
             event_type: eventType,
@@ -178,6 +180,22 @@ function getActiveReadTokens(_agentId, sessionId) {
 const HINT_FOLLOW_MAX_AGE_SECONDS = 4 * 60 * 60; // 4 hours, mirrors Python
 const HINT_FOLLOW_TOKEN_CREDIT = 5_000; // mirrors Python _HINT_FOLLOW_AVOIDED_TOKENS
 const HINT_SERVE_MAX_PATHS = 25;
+/**
+ * Persisted lookup key: a digest of the canonical path. Two paths that differ
+ * only in credential-shaped parts redact alike, so a redacted key could hand
+ * one file's record to the other; the digest keeps them apart and stores no
+ * raw name. Keys without the prefix are from older versions and are dropped.
+ */
+const PATH_KEY_PREFIX = "sha256:";
+function pathKey(filePath) {
+    return PATH_KEY_PREFIX + (0, crypto_1.createHash)("sha256").update(filePath).digest("hex");
+}
+function dropLegacyKeys(records) {
+    for (const key of Object.keys(records))
+        if (!key.startsWith(PATH_KEY_PREFIX))
+            delete records[key];
+    return records;
+}
 /** Path to the per-session hint-serves sidecar JSON under the read-cache dir. */
 function hintServesPath(sessionId) {
     const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, "") || "unknown";
@@ -191,7 +209,7 @@ function loadHintServes(sessionId) {
         const data = JSON.parse(fs.readFileSync(p, "utf-8"));
         if (!data || typeof data !== "object")
             return {};
-        return data;
+        return dropLegacyKeys(data);
     }
     catch {
         try {
@@ -233,16 +251,17 @@ function recordHintServe(sessionId, filePaths) {
         const capped = filePaths.slice(0, HINT_SERVE_MAX_PATHS);
         let changed = false;
         for (const rawPath of capped) {
-            const fp = (0, redact_1.redact)(rawPath.trim());
-            if (!fp)
+            const trimmed = rawPath.trim();
+            if (!trimmed)
                 continue;
+            const key = pathKey(trimmed);
             // Only insert if no existing uncredited entry for this path.
-            if (serves[fp] && !serves[fp].credited)
+            if (serves[key] && !serves[key].credited)
                 continue;
             // If previously credited, skip (can't resurrect).
-            if (serves[fp] && serves[fp].credited)
+            if (serves[key] && serves[key].credited)
                 continue;
-            serves[fp] = { filePath: fp, servedAt: now, credited: false };
+            serves[key] = { filePath: (0, redact_1.redact)(trimmed), servedAt: now, credited: false };
             changed = true;
         }
         if (changed)
@@ -265,9 +284,8 @@ function claimHintFollow(sessionId, filePath) {
         return false;
     try {
         const serves = loadHintServes(sessionId);
-        // Keys are stored redacted (recordHintServe), so normalize the lookup the
-        // same way — a credential-shaped path is never persisted OR queried raw.
-        const key = (0, redact_1.redact)(filePath);
+        // Keys are path digests (recordHintServe); the raw path is never persisted.
+        const key = pathKey(filePath);
         const entry = serves[key];
         if (!entry || entry.credited)
             return false;
@@ -452,11 +470,23 @@ function digestJavaScript(content) {
     }
     return parts.length > 0 ? parts.join("\n") : `${lines.length} lines`;
 }
+/** Over this much text to redact a digest is the line count only: some redaction patterns are
+ * quadratic on one long line, and the read hook must not stall on a large file. The fallback redacts
+ * the whole file, so the cap is on the file; a .py or .js digest redacts only its own text, so the
+ * cap is on that text and a large source file keeps its signatures. */
+const DIGEST_MAX_BYTES = 64 * 1024;
+function capDigest(digest, lineCount) {
+    return Buffer.byteLength(digest, "utf-8") > DIGEST_MAX_BYTES ? `${lineCount} lines` : digest;
+}
 function digestFallback(content) {
-    const lines = content.split("\n");
-    const n = lines.length;
+    const n = content.split("\n").length;
     if (n <= 6)
         return `${n} lines`;
+    if (Buffer.byteLength(content, "utf-8") > DIGEST_MAX_BYTES)
+        return `${n} lines`;
+    // Redact the whole text before cutting: a private key's BEGIN line can sit in the omitted middle,
+    // and its body lines alone carry nothing the patterns can recognize.
+    const lines = (0, redact_1.redact)(content).split("\n");
     const first = lines.slice(0, 3).join("\n");
     const last = lines.slice(-3).join("\n");
     return `${n} lines\nFirst 3:\n${first}\nLast 3:\n${last}`;
@@ -467,11 +497,12 @@ function generateDigest(filePath, content) {
         return `${lines.length} lines (too large for structural digest)`;
     const ext = path.extname(filePath).toLowerCase();
     if (ext === ".py")
-        return digestPython(content);
+        return capDigest(digestPython(content), lines.length);
     if ([".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"].includes(ext))
-        return digestJavaScript(content);
+        return capDigest(digestJavaScript(content), lines.length);
     return digestFallback(content);
 }
+const DIGEST_VERSION = 3;
 function cachePath(agentId, sessionId) {
     const safeAgent = agentId.replace(/[^a-zA-Z0-9_-]/g, "") || "default";
     const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, "") || "unknown";
@@ -485,6 +516,11 @@ function loadCache(agentId, sessionId) {
         const data = JSON.parse(fs.readFileSync(cp, "utf-8"));
         if (!data || !data.files)
             throw new Error("invalid");
+        dropLegacyKeys(data.files);
+        for (const entry of Object.values(data.files)) {
+            if (entry && entry.digest && entry.digestV !== DIGEST_VERSION)
+                entry.digest = "";
+        }
         return data;
     }
     catch {
@@ -577,21 +613,21 @@ function handleReadBefore(event) {
     if (isReadCacheDisabled())
         return null;
     const mode = resolveReadCacheMode();
-    const rawPath = event.toolInput.file_path ?? "";
+    const rawPath = event.toolInput.path ?? event.toolInput.file_path ?? "";
     if (!rawPath)
         return null;
     const filePath = path.resolve(rawPath);
     const { agentId, sessionId } = event;
-    // Cache keys are persisted to a JSON file — a credential-shaped file name
-    // would land on disk verbatim. All cache.files access uses this redacted
-    // key; filePath itself stays raw for real fs operations below.
-    const persistPath = (0, redact_1.redact)(filePath);
+    // Cache keys are persisted to a JSON file, so they are path digests: no raw
+    // name on disk, and no two files share one identity. filePath itself stays
+    // raw for real fs operations below.
+    const persistPath = pathKey(filePath);
     // .contextignore check (hard block)
     if (isContextignored(filePath)) {
         logDecision("block", filePath, "contextignore", sessionId);
         return {
             block: true,
-            message: `[Token Optimizer] File blocked by .contextignore: ${path.basename(filePath)}\nRemove the pattern from .contextignore if you need access.`,
+            message: `[Token Optimizer] File blocked by .contextignore: ${(0, redact_1.redact)(path.basename(filePath))}\nRemove the pattern from .contextignore if you need access.`,
         };
     }
     // Skip binary files
@@ -690,7 +726,7 @@ function handleReadBefore(event) {
                     (0, telemetry_1.logCompressionEvent)({
                         feature: "delta_read",
                         sessionId,
-                        commandPattern: `Read:${path.basename(filePath)}`,
+                        commandPattern: `Read:${(0, redact_1.redact)(path.basename(filePath))}`,
                         originalText: newContent,
                         compressedText: delta.body,
                         qualityPreserved: !delta.fallback,
@@ -700,7 +736,7 @@ function handleReadBefore(event) {
                     logDecision("block", filePath, `delta_read_${delta.summary}`, sessionId);
                     return {
                         block: true,
-                        message: `[Token Optimizer] Delta read: ${path.basename(filePath)} changed ${delta.summary}\n\n${delta.body}\n\n(Re-request with a different offset/limit to force a full re-read.)`,
+                        message: `[Token Optimizer] Delta read: ${(0, redact_1.redact)(path.basename(filePath))} changed ${delta.summary}\n\n${delta.body}\n\n(Re-request with a different offset/limit to force a full re-read.)`,
                     };
                 }
                 // File grew past the budget — drop the memory cache entry and fall through.
@@ -753,12 +789,14 @@ function handleReadBefore(event) {
     if (!entry.digest) {
         try {
             const content = fs.readFileSync(filePath, "utf-8");
-            entry.digest = generateDigest(filePath, content);
+            // Excerpts (first/last lines) are persisted and shown to the model: redact first.
+            entry.digest = (0, redact_1.redact)(generateDigest(filePath, content));
             contentForTelemetry = content;
         }
         catch {
             entry.digest = "(unable to generate digest)";
         }
+        entry.digestV = DIGEST_VERSION;
     }
     saveCache(agentId, sessionId, cache);
     // v5 Structure Map Beta telemetry: only log when we actually built a
@@ -773,7 +811,7 @@ function handleReadBefore(event) {
         (0, telemetry_1.logCompressionEvent)({
             feature: "structure_map",
             sessionId,
-            commandPattern: `Read:${path.basename(filePath)}`,
+            commandPattern: `Read:${(0, redact_1.redact)(path.basename(filePath))}`,
             originalText: contentForTelemetry,
             compressedText: entry.digest,
             qualityPreserved: true,
@@ -785,7 +823,7 @@ function handleReadBefore(event) {
         logDecision("block", filePath, `redundant_read_${entry.readCount}`, sessionId);
         return {
             block: true,
-            message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${path.basename(filePath)}:\n${entry.digest}\n\nTo re-read, edit the file first or use a different offset/limit.`,
+            message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${(0, redact_1.redact)(path.basename(filePath))}:\n${(0, redact_1.redact)(entry.digest)}\n\nTo re-read, edit the file first or use a different offset/limit.`,
         };
     }
     logDecision("warn", filePath, `redundant_read_${entry.readCount}`, sessionId);
@@ -795,14 +833,14 @@ function handleReadBefore(event) {
  * Handle agent:tool:after for Edit/Write events (cache invalidation).
  */
 function handleWriteAfter(event) {
-    if (!["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(event.toolName))
+    if (!(0, host_tools_1.isWriteTool)(event.toolName))
         return;
-    const rawPath = event.toolInput.file_path ?? "";
+    const rawPath = event.toolInput.path ?? event.toolInput.file_path ?? "";
     if (!rawPath)
         return;
     const filePath = path.resolve(rawPath);
     const cache = loadCache(event.agentId, event.sessionId);
-    const persistPath = (0, redact_1.redact)(filePath);
+    const persistPath = pathKey(filePath);
     if (cache.files[persistPath]) {
         delete cache.files[persistPath];
         saveCache(event.agentId, event.sessionId, cache);

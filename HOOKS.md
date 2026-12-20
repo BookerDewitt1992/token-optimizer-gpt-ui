@@ -61,9 +61,10 @@ The consent check runs in `run.py` before any script is dispatched:
 
 1. Read `config.json` from the env-derived config path (inline, no imports from skills tree)
 2. If `enterprise_consent_shown` is True: proceed
-3. If absent but `v5_welcome_shown` is True: backfill consent atomically, proceed
-4. If neither: exit 0 (skip data collection, don't block the tool call)
-5. On any error: exit 0 (fail-open)
+3. If `enterprise_consent_shown` is False (`consent --reset`): exit 0 until `consent --grant`; showing the notice again does not grant it
+4. If absent but `v5_welcome_shown` is True: backfill consent atomically, proceed
+5. If neither key is present: proceed (first-run window, before the notice is recorded)
+6. On any error: exit 0 (fail-open)
 
 ### Data Isolation
 
@@ -85,7 +86,7 @@ These are the only modifications to host platform configuration. All other write
 ## Attack Surface Analysis
 
 **Can hooks exfiltrate data?**
-No. Zero network calls in the shipped hook tree. No HTTP clients, sockets, or DNS lookups imported. The only "network" code in the main plugin is the localhost-bound dashboard server. The separate Cowork diagnostics (`cowork/to-hook-probe`, which optionally POSTs a redacted env dump to a collector URL you configure, and `cowork/collector/`) do touch the network, but they ship only in the Cowork payload, not in this hook tree.
+No telemetry. The hooks send nothing to us or to any analytics service. Keep-warm, when on, has the host send the paused session to its model provider. Dashboard checks stay on localhost, and the Claude cloud kit's installer downloads its package. The separate Cowork diagnostics (`cowork/to-hook-probe`, which optionally POSTs a redacted env dump to a collector URL you configure, and `cowork/collector/`) do touch the network, but they ship only in the Cowork payload, not in this hook tree.
 
 **Can hooks execute arbitrary code?**
 No. No `eval()`, `exec()`, `importlib.import_module(variable)`, or dynamic code loading from external sources. All subprocess calls use static command lists.
@@ -102,12 +103,13 @@ Yes, by design. Several hooks inject content into the conversation via stdout (c
 ## Antigravity hooks
 
 The Google Antigravity adapter (`agy` CLI, Antigravity 2.0 app, IDE) registers
-a user-level plugin at `~/.gemini/config/plugins/token-optimizer/` with three
+a user-level plugin at `~/.gemini/config/plugins/token-optimizer/` with four
 events:
 
 | Event | Handler | Purpose |
 |-------|---------|---------|
-| `PreInvocation` | `antigravity_hook_bridge.py pre-invocation` | Continuity restore (invocation 1) or context nudge |
+| `SessionStart` | `antigravity_hook_bridge.py session-start` | Crash notice via `systemMessage`: one fixed sentence, only when the previous session in the same folder ended without a clean shutdown |
+| `PreInvocation` | `antigravity_hook_bridge.py pre-invocation` | Context nudge via `systemMessage`, deduplicated per conversation and threshold; on installs whose `hooks.json` predates `SessionStart`, also that one-time crash notice on the first invocation (`invocationNum` 0, or 1 on older builds) |
 | `PreToolUse[run_command]` | `antigravity_hook_bridge.py pre-tool-use` | Bash output compression via `bash_compress.py` (R13a re-validates argv) |
 | `Stop` | `antigravity_hook_bridge.py stop` | Detached, lease-debounced rollup + dashboard regeneration |
 
@@ -117,11 +119,13 @@ Two disclosures specific to this adapter:
   check, the Antigravity bridge reads `~/.gemini/token-optimizer/config.json`
   itself; every handler no-ops to `{}` until the installer records
   `antigravity_consent: true` (R20). It fails open and never blocks a turn.
-- **Injected continuity text derives from conversation titles.** The
-  `PreInvocation` restore summarizes the previous session's model, token totals,
-  topic, and workspace; topic/workspace strings originate from Antigravity's
-  `conversation_summaries.db` and are treated as untrusted, filtered to
-  printable characters, and capped at 200 characters per field (R22).
+- **No restore-file text reaches the model.** The restore file records the
+  previous session's model, token totals, topic, and workspace
+  (topic/workspace originate from Antigravity's `conversation_summaries.db`,
+  filtered to printable characters and capped at 200 characters per field,
+  R22). The bridge injects none of it: a clean previous session injects
+  nothing, and an incomplete one in the same folder injects one fixed
+  sentence. The workspace is used only for that folder check.
 
 ## Desktop status bar
 

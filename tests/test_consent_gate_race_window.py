@@ -81,6 +81,13 @@ def race_env(monkeypatch, tmp_path):
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(REPO))
     monkeypatch.setattr(run, "_plugin_disabled_by_host", lambda: False)
+    # The product's own process scan also goes through Popen when no earlier test
+    # warmed it; this is its switch. Only the hook's child is counted below.
+    monkeypatch.setenv("TOKEN_OPTIMIZER_NO_PROC_SCAN", "1")
+    monkeypatch.syspath_prepend(str(MEASURE_PY.parent))
+    import runtime_env
+    monkeypatch.setattr(runtime_env, "_PROC_SCAN_SNAPSHOT", None)  # restored afterwards
+    runtime_env.detect_runtime.cache_clear()
 
     spawned = {"argv": []}
 
@@ -118,7 +125,8 @@ def race_env(monkeypatch, tmp_path):
     env.write_config = write_config
     env.dispatch = dispatch
     env.spawned = spawned
-    return env
+    yield env
+    runtime_env.detect_runtime.cache_clear()
 
 
 def test_race_window_config_exists_flags_absent_consent_fails_open(race_env):
@@ -231,7 +239,10 @@ def test_consent_reset_stays_opted_out_end_to_end(monkeypatch, tmp_path):
     claude_dir = tmp_path / "claude-e2e"
     # CLAUDE_CONFIG_DIR is only honored when absolute, EXISTING, non-symlink.
     claude_dir.mkdir(parents=True)
-    cfg_dir = claude_dir / "token-optimizer"
+    # The CLI writes the running runtime's own file; the gate must obey that one.
+    home = {"codex": tmp_path / ".codex", "antigravity": tmp_path / ".gemini"}.get(
+        os.environ.get("TOKEN_OPTIMIZER_RUNTIME", ""), claude_dir)
+    cfg_dir = home / "token-optimizer"
     cfg_dir.mkdir(parents=True)
     cfg_path = cfg_dir / "config.json"
     cfg_path.write_text(
@@ -263,6 +274,8 @@ def test_consent_reset_stays_opted_out_end_to_end(monkeypatch, tmp_path):
 
     # Drive the REAL in-process consent gate against the post-reset config,
     # twice (two hook invocations). It must not flip back to True.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
     monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)

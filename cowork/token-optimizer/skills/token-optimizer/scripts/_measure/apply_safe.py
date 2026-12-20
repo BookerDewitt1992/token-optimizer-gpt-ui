@@ -9,7 +9,7 @@ import tempfile
 import uuid
 from datetime import datetime, timedelta
 
-from . import autocompact_advice, limit_units, prefix_cost, structural_ledger, transcript_product
+from . import autocompact_advice, limit_units, own_price_card, prefix_cost, structural_ledger, transcript_product
 
 
 def _old_enough(path):
@@ -66,8 +66,8 @@ def build_plan(facade):
     try:
         activity = prefix_cost._ledger_activity(facade, conn, 30)
         cutoff = (now - timedelta(days=30)).date().isoformat()
-        used = {row[0] for row in conn.execute('SELECT DISTINCT skill FROM skill_daily WHERE date >= ? AND invocations > 0', (cutoff,))}
-        metrics = conn.execute('SELECT daily_metrics_json FROM session_log WHERE COALESCE(last_activity_day,date) >= ?', (cutoff,)).fetchall()
+        used = {row[0] for row in conn.execute('SELECT DISTINCT skill FROM ' + own_price_card.own_table(facade, conn, 'skill_daily') + ' WHERE date >= ? AND invocations > 0', (cutoff,))}
+        metrics = conn.execute('SELECT daily_metrics_json FROM session_log WHERE COALESCE(last_activity_day,date) >= ? ' + own_price_card.own_rows_sql(facade), (cutoff,)).fetchall()
         tools = set()
         tools_known = bool(metrics)
         for (raw,) in metrics:
@@ -169,7 +169,7 @@ def build_plan(facade):
 
 def plan_token(items):
     """Bind approval to the actions, settings and displayed dollar precision."""
-    fields = ('id', 'kind', 'tokens_per_request', 'model', 'per_model', 'current', 'target')
+    fields = ('id', 'kind', 'tokens_per_request', 'model', 'per_model', 'current', 'target', 'choice')
     selected = []
     for item in items:
         entry = {key: item.get(key) for key in fields}
@@ -226,12 +226,9 @@ def _intent(facade, item):
         row.update(undo_action='restore', archives_before=sorted(_archive_paths(facade, name)))
     elif kind == 'unused_mcp':
         row['undo_action'] = 'enable'
-    elif kind in ('cold_guard', 'keepwarm_auto'):
-        from importlib import import_module
-        module = import_module('.' + kind, __package__)
-        before = module._configured_mode(facade) if kind == 'cold_guard' else facade._read_config_flag('keepwarm_auto', False)
-        after = 'ask' if kind == 'cold_guard' else True
-        row.update(undo_action='lane', lane_result={'before': before, 'after': after})
+    elif kind == 'cold_guard':
+        from . import cold_guard
+        row.update(undo_action='lane', lane_result={'before': cold_guard._configured_mode(facade), 'after': 'ask'})
     return row
 
 
@@ -277,7 +274,7 @@ def apply(facade, plan, selected_ids, token):
         row = {'id': ident, 'kind': kind, 'undo_action': None, 'before': None, 'after': None, 'ok': False}
         previous_archives = before_archives.get(ident, _archive_paths(facade, name)) if kind in ('duplicate_skill', 'unused_skill') else set()
         try:
-            if kind not in ('duplicate_skill', 'autocompact_window'):
+            if kind not in ('duplicate_skill', 'autocompact_window', 'keepwarm_auto'):
                 _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': _intent(facade, item)})
             if kind == 'duplicate_skill':
                 row.update(ok=name in duplicate_results, undo_action='restore', before=name, after=name)
@@ -303,7 +300,13 @@ def apply(facade, plan, selected_ids, token):
             elif kind in ('cold_guard', 'keepwarm_auto'):
                 from importlib import import_module
                 module = import_module('.' + kind, __package__)
-                result = module.apply_item(facade, item)
+                if kind == 'keepwarm_auto':
+                    def record_choice(done):
+                        row.update(undo_action='lane', lane_result=done)
+                        _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': dict(row, ok=True)})
+                    result = module.apply_item(facade, item, record_choice, receipt_id)
+                else:
+                    result = module.apply_item(facade, item)
                 row.update(ok=bool(result.get('ok')), undo_action='lane', before=result.get('before'), after=result.get('after'), lane_result=result)
         except Exception as exc:
             row['ok'] = False
@@ -378,6 +381,13 @@ def _restore_settings_format(facade, backup):
                 os.unlink(temp)
 
 
+def _may_undo(facade, item):
+    if item['kind'] == 'keepwarm_auto' and (item.get('lane_result') or {}).get('settings'):
+        from . import keepwarm_auto
+        return item.get('ok') or keepwarm_auto.landed(facade, item['lane_result'])
+    return item.get('ok') or item.get('applied')
+
+
 def undo(facade, receipt_id):
     if facade._is_foreign_runtime():
         return {'ok': False, 'error': 'This runtime cannot modify these settings.'}
@@ -414,7 +424,7 @@ def undo(facade, receipt_id):
         return {'ok': False, 'error': 'Settings backup is unavailable.'}
     results = []
     for item in reversed(receipt['items']):
-        if not (item.get('ok') or item.get('applied')) or item['id'] in already_restored:
+        if not _may_undo(facade, item) or item['id'] in already_restored:
             continue
         ident, action = item['id'], item.get('undo_action')
         name = ident.split(':', 1)[1] if ':' in ident else ''
@@ -442,6 +452,10 @@ def undo(facade, receipt_id):
         except Exception:
             ok = False
         results.append({'id': ident, 'ok': ok})
+    if receipt.get('status') == 'pending' and 'keepwarm_auto:on' in receipt['selected_ids']:
+        # The approval may still be running: what it has not written cannot be reported as undone.
+        if not any(item['id'] == 'keepwarm_auto:on' for item in receipt['items']):
+            results.append({'id': 'keepwarm_auto:on', 'ok': False})
     try:
         format_ok = _restore_settings_format(facade, backup) if all(row['ok'] for row in results) else False
         result = {'receipt_id': uuid.uuid4().hex, 'undo_of': receipt_id, 'ts': datetime.now().isoformat(),

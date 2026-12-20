@@ -127,6 +127,9 @@ export type DataIo = {
   envUserProfile: () => Promise<string | undefined>
   /** `$.session.usage()` */
   usage: () => Promise<unknown>
+  /** The limits an earlier run of the app last saw, and where new ones are kept. */
+  savedLimits?: () => Promise<unknown>
+  saveLimits?: (limits: { fiveHour: Limit | null; week: Limit | null }) => Promise<unknown>
   /** `$.fs.list(path)` */
   list: (path: string) => Promise<readonly { name: string }[]>
   /** `$.fs.stat(path)` */
@@ -473,8 +476,14 @@ export async function gather(
     const renews = Date.parse(last.resetsAt)
     return Number.isFinite(renews) && renews > now ? last : null
   }
-  const usage = { ...reported, fiveHour: keep(reported.fiveHour, base?.fiveHour), week: keep(reported.week, base?.week) }
-  const sawLimits = Boolean(base?.sawLimits || reported.fiveHour || reported.week)
+  // After a restart the engine reports no limit until the next reply: the last run's stands in until it renews.
+  const missing = !(reported.fiveHour || base?.fiveHour) || !(reported.week || base?.week)
+  const saved = missing && io.savedLimits ? savedLimitsShape(await attempt(() => io.savedLimits!(), null)) : null
+  const usage = { ...reported, fiveHour: keep(reported.fiveHour, base?.fiveHour ?? saved?.fiveHour), week: keep(reported.week, base?.week ?? saved?.week) }
+  // Written only when a figure moved, and not waited for: a slow store must not hold the band.
+  const moved = (fresh: Limit | null, last: Limit | null | undefined) => fresh !== null && (fresh.percentUsed !== last?.percentUsed || fresh.resetsAt !== last?.resetsAt)
+  if (io.saveLimits && (moved(reported.fiveHour, base?.fiveHour) || moved(reported.week, base?.week))) void attempt(() => io.saveLimits!({ fiveHour: usage.fiveHour, week: usage.week }), undefined)
+  const sawLimits = Boolean(base?.sawLimits || usage.fiveHour || usage.week)
   const branch = await readBranch(io, cwd)
   const quality = await readQuality(io, home, sid)
   const transcriptState = options.transcript ? transcriptClock(await attempt(() => io.read(options.transcript!), '')) : null
@@ -568,6 +577,7 @@ export async function gather(
     sawLimits,
     checkpointEpoch,
     sheetOpen: base?.sheetOpen ?? false,
+    openMark: base?.openMark ?? null,
   }
 }
 
@@ -619,7 +629,7 @@ export function mergeStored(
         }
       : {}
 
-  return { ...fresh, ...statusFacts, ...seen, quality, sheetOpen: sameSession ? current.sheetOpen : fresh.sheetOpen }
+  return { ...fresh, ...statusFacts, ...seen, quality, sheetOpen: sameSession ? current.sheetOpen : fresh.sheetOpen, openMark: sameSession ? current.openMark : fresh.openMark }
 }
 
 /** Persist one mod action through the installed Token Optimizer CLI. */
@@ -645,4 +655,18 @@ async function diagnostic(io: DataIo, root: TokenOptimizerRoot, reason: string):
 export async function logForkFailure(io: DataIo, reason: string): Promise<void> {
   const root = await attempt(async () => findTokenOptimizerRoot(io, await readHome(io)), null)
   if (root) await diagnostic(io, root, reason)
+}
+
+/** The stored limits come back from disk: keep only figures shaped like a Limit, so a damaged entry draws nothing rather than "undefined%". */
+export function savedLimitsShape(raw: unknown): { fiveHour: Limit | null; week: Limit | null } | null {
+  if (!raw || typeof raw !== 'object') return null
+  const limit = (v: unknown): Limit | null => {
+    if (!v || typeof v !== 'object') return null
+    const { percentUsed, resetsAt } = v as Record<string, unknown>
+    if (typeof percentUsed !== 'number' || !Number.isFinite(percentUsed)) return null
+    if (resetsAt !== null && typeof resetsAt !== 'string') return null
+    return v as Limit
+  }
+  const r = raw as Record<string, unknown>
+  return { fiveHour: limit(r.fiveHour), week: limit(r.week) }
 }

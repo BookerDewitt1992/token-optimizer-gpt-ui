@@ -73,7 +73,7 @@ def test_activity_window_uses_grown_old_session_and_includes_child(measure, monk
     start=datetime(2026,9,3,17,tzinfo=timezone.utc)
     result=measure._price_parent_activity_window(c,start,start+timedelta(days=7),'anthropic')
     c.close()
-    assert result['api_calls']==1
+    assert result['api_calls']==2  # the parent's request plus the billed child's
     assert result['tokens']==1520
     assert result['flat_usd']==pytest.approx(0.008)
 
@@ -83,10 +83,20 @@ def test_full_week_uses_shared_baseline_and_real_activity(measure, monkeypatch, 
     monkeypatch.setattr(measure,'detect_runtime',lambda:'claude')
     monkeypatch.setattr(measure,'_SESSION_WEIGHT_MIN_ANCHOR_SESSIONS',2)
     monkeypatch.setattr(measure,'_AFTER_MIN_SESSIONS',1)
+    # These tests check the weekly activity pricing; their fixtures record one
+    # unit of work. They assume a corroborating second method so the arithmetic
+    # is reachable; the gate itself is tested in test_crosscheck_verdict.py.
+    monkeypatch.setattr(measure,'_crosscheck_verdict',lambda pool: True)
     p=tmp_path/'weekly.jsonl'
-    p.write_text(json.dumps(_turn('one','2026-09-04T00:00:00Z')))
+    p.write_text(json.dumps(_turn('one','2026-09-04T00:00:00Z',input_tokens=3000)))
     monkeypatch.setattr(measure,'_find_subagent_jsonl_files',lambda p:[])
     c=measure._init_trends_db()
+    # Like-for-like: both arms on the current Opus card ($4 in / $20 out per MTok),
+    # so the Opus 4.x -> 4.6 generation move is neutral.
+    #   baseline per call = (10000*4 + 10*20) / 1e6 = $0.0402
+    #   this week (1 call) = (3000*4 + 10*20) / 1e6 = $0.0122
+    #   transformation     = 0.0402 - 0.0122        = $0.028 -> $0.03
+    #   shown saving is capped at actual spend       = $0.0122 -> $0.01
     for i in range(2):
         c.execute('INSERT INTO session_log (jsonl_path,date,input_tokens,output_tokens,api_calls,cache_hit_rate,model_usage_json) VALUES (?,?,?,?,?,?,?)',
             (str(tmp_path/f'anchor{i}'),'2026-06-01',10000,10,1,0,'{"opus":10010}'))
@@ -99,7 +109,8 @@ def test_full_week_uses_shared_baseline_and_real_activity(measure, monkeypatch, 
     start=datetime(2026,9,3,17,tzinfo=timezone.utc)
     end=datetime(2026,9,5,tzinfo=timezone.utc)
     value=measure._weekly_full_savings(resets_at=(start+timedelta(days=7)).timestamp(),now=end.timestamp())
-    assert value['uncapped_usd']==pytest.approx(0.05,abs=0.005)
+    assert value['uncapped_usd']==pytest.approx(0.03)  # 0.028 rounded to cents
+    assert value['saved_usd']==pytest.approx(0.01)
     assert value['api_calls']==1
     assert datetime.fromisoformat(value['start'])==start
 
@@ -109,6 +120,10 @@ def test_weekly_full_reports_missing_transcript_coverage(measure, monkeypatch, t
     monkeypatch.setattr(measure, 'detect_runtime', lambda: 'claude')
     monkeypatch.setattr(measure, '_SESSION_WEIGHT_MIN_ANCHOR_SESSIONS', 2)
     monkeypatch.setattr(measure, '_AFTER_MIN_SESSIONS', 1)
+    # These tests check the weekly activity pricing; their fixtures record one
+    # unit of work. They assume a corroborating second method so the arithmetic
+    # is reachable; the gate itself is tested in test_crosscheck_verdict.py.
+    monkeypatch.setattr(measure, '_crosscheck_verdict', lambda pool: True)
     monkeypatch.setattr(measure, '_find_subagent_jsonl_files', lambda p: [])
     c = measure._init_trends_db()
     for i in range(2):
@@ -194,8 +209,10 @@ def test_anchor_never_slides_to_a_later_month(measure, monkeypatch):
 
 
 def _pool(saving=50):
+    # A corroborated pool: the second unit agrees (same figure), as the gate requires.
     return dict(transformation_usd=saving, actual_usd=100, counterfactual_usd=100+saving,
-                now_units=10, anchor_month='2026-06')
+                now_units=10, anchor_month='2026-06',
+                crosscheck={'unit': 'message', 'transformation_usd': saving})
 
 
 def test_weekly_cache_expires_and_reset_change_invalidates(measure, monkeypatch):
@@ -256,7 +273,7 @@ def test_child_activity_after_parent_stops_is_still_charged(measure, monkeypatch
     start = datetime(2026, 9, 3, tzinfo=timezone.utc)
     result = measure._price_parent_activity_window(conn, start, start+timedelta(days=7), 'anthropic')
     conn.close()
-    assert result['api_calls'] == 0  # preserve the existing parent work unit
+    assert result['api_calls'] == 1  # the billed child request, as the baseline counts it
     assert result['tokens'] == 1010
 
 
@@ -274,3 +291,28 @@ def test_older_collector_cannot_overwrite_newer_row(measure, monkeypatch, tmp_pa
     measure.collect_sessions(quiet=True)
     assert conn.execute('SELECT api_calls FROM session_log').fetchone()[0] == 2
     conn.close()
+
+
+def test_weekly_calls_count_each_billed_child_once_and_keep_parent_messages(measure, monkeypatch, tmp_path):
+    # One parent request, three billed child requests (one child streamed
+    # twice): four API calls, as the pre-install baseline counts them.
+    parent, kid_a, kid_b = tmp_path/'parent.jsonl', tmp_path/'a.jsonl', tmp_path/'b.jsonl'
+    parent.write_text(json.dumps({'type': 'user', 'timestamp': '2026-09-04T00:00:00Z',
+                                  'message': {'role': 'user', 'content': 'go'}}) + '\n'
+                      + json.dumps(_turn('p1', '2026-09-04T00:00:01Z')))
+    kid_a.write_text('\n'.join(map(json.dumps, [
+        _turn('c1', '2026-09-04T00:00:02Z'), _turn('c1', '2026-09-04T00:00:02Z'),
+        _turn('c2', '2026-09-04T00:00:03Z')])))
+    kid_b.write_text(json.dumps(_turn('c3', '2026-09-04T00:00:04Z')))
+    monkeypatch.setattr(measure, '_find_subagent_jsonl_files',
+                        lambda p: [kid_a, kid_b] if str(p) == str(parent) else [])
+    conn = measure._init_trends_db()
+    conn.execute('INSERT INTO session_log (jsonl_path,date,input_tokens,api_calls) VALUES (?,?,?,?)',
+                 (str(parent), '2026-09-04', 1000, 1))
+    conn.commit()
+    start = datetime(2026, 9, 3, tzinfo=timezone.utc)
+    result = measure._price_parent_activity_window(conn, start, start+timedelta(days=7), 'anthropic')
+    conn.close()
+    assert result['api_calls'] == 4
+    assert result['messages'] == 2  # the parent's own prompt and reply
+    assert result['tokens'] == 4040

@@ -24,7 +24,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
-from . import _compat, structural_dedupe as dedupe
+from . import _compat, dated_cards, own_price_card, structural_dedupe as dedupe, run_memo
 
 
 def _hash63(text):
@@ -117,9 +117,9 @@ def load_sessions(conn, canonical=None):
 
 def load_requests(conn, start_day, end_day):
     try:
-        return conn.execute(
+        return run_memo.conn_memo("requests", conn, (start_day, end_day), lambda: tuple(conn.execute(
             "SELECT owner_hash, day, model, calls, cr, cc, cc_1h, cc_5m, inp FROM usage_request_claims "
-            "WHERE day >= ? AND day <= ?", (start_day, end_day)).fetchall()
+            "WHERE day >= ? AND day <= ?", (start_day, end_day)).fetchall()), latest=True)
     except Exception:
         return []
 
@@ -155,6 +155,8 @@ def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False,
                   if t.get("closed_epoch") is not None else None)
         for t in live
     }
+    # The forward run-rate uses the current card; a past request its own day's.
+    card_at = (None if projected else getattr(card_fn, 'on_day', None)) or (lambda model, prompt, _day: card_fn(model, prompt))
     scope_cache = {}
     price_cache = {}
     for owner, day, model, calls, cr, cc, cc_1h, cc_5m, inp in rows:
@@ -163,7 +165,7 @@ def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False,
             unmatched += 1
             continue
         project, start, foreign = sess
-        card = card_fn(model, (cr or 0) + (cc or 0) + (inp or 0))
+        card = card_at(model, (cr or 0) + (cc or 0) + (inp or 0), day)
         cache_read = float(card.get("cache_read", 0) or 0) if card is not None else None
         n = dedupe.request_weight(calls)
         if not n:
@@ -226,16 +228,20 @@ def card_resolver(f=None):
     limit = int(getattr(f, "ANTHROPIC_LONG_CONTEXT_INPUT_THRESHOLD", 200_000) or 200_000)
     cache = {}
 
-    def card(model, prompt_tokens):
+    def on_day(model, prompt_tokens, day):
         """Exact card for the model at this request's prompt size (long-context
-        cards apply above the threshold); None for an unpriced model."""
-        key = (model, int(prompt_tokens or 0) > limit)
+        cards apply above the threshold) on that day; None for an unpriced model."""
+        key = (model, int(prompt_tokens or 0) > limit, day)
         if key not in cache:
             try:
-                cache[key] = f._counted_exact_card(model, tier_data, prompt_tokens=int(prompt_tokens or 0))
+                cache[key] = f._counted_exact_card(model, tier_data, prompt_tokens=int(prompt_tokens or 0), as_of=day)
             except Exception:
                 cache[key] = None
         return cache[key]
+
+    def card(model, prompt_tokens):
+        return on_day(model, prompt_tokens, dated_cards.today(f))
+    card.on_day = on_day
     return card
 
 
@@ -247,7 +253,7 @@ def call_coverage(conn, start_day):
         f.ensure_activity_view(conn)
         row = conn.execute(
             "SELECT COALESCE(SUM(CASE WHEN COALESCE(api_calls_known,0)=0 THEN 1 ELSE 0 END),0) "
-            "FROM session_activity WHERE date >= ?", (start_day,)).fetchone()
+            "FROM session_activity WHERE date >= ? " + own_price_card.own_rows_sql(f), (start_day,)).fetchone()
         unknown = int(row[0] or 0)
     except Exception:
         unknown = 0

@@ -32,11 +32,13 @@ pattern in ``runtime_env.py``.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -250,6 +252,26 @@ def _ro_connect(path: Path, *, immutable: bool = True) -> Iterator[sqlite3.Conne
         conn.close()
 
 
+def _live_or_snapshot(db: Path, read):
+    """Run ``read(conn)`` on a WAL-visible view, else on the immutable snapshot.
+
+    A WAL-visible read needs the -shm side file. In a read-only Hermes home
+    (another user, a container mount) SQLite cannot create it and the open
+    fails; before the live view existed these reads still worked, so fall back
+    to the checkpointed snapshot instead of reporting no sessions at all.
+    """
+    try:
+        with _ro_connect(db, immutable=False) as conn:
+            # Probe first: helpers like _table_columns swallow sqlite errors, so
+            # a live view that cannot open would otherwise read as "empty".
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+            return read(conn)
+    except sqlite3.Error as exc:
+        logger.debug("[hermes_state] live read failed (%s); using the snapshot", exc)
+    with _ro_connect(db) as conn:
+        return read(conn)
+
+
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     """Return column names of ``table``, or empty set when it does not exist.
 
@@ -340,6 +362,7 @@ def get_session(
 def recent_sessions(days: int = 30, max_rows: int = _MAX_ROWS) -> list[dict[str, Any]]:
     """Return sessions started within the last ``days`` days, newest first.
 
+    Read committed WAL pages so newly opened sessions are visible.
     Returns an empty list when the DB is absent, locked, or has no sessions
     table.  Missing columns fall back to defaults.
     """
@@ -348,7 +371,7 @@ def recent_sessions(days: int = 30, max_rows: int = _MAX_ROWS) -> list[dict[str,
         return []
     cutoff = time.time() - (max(1, days) * 86400)
     try:
-        with _ro_connect(db) as conn:
+        def _read(conn):
             available = _table_columns(conn, "sessions")
             if not available:
                 return []
@@ -367,9 +390,76 @@ def recent_sessions(days: int = 30, max_rows: int = _MAX_ROWS) -> list[dict[str,
                 sql = f"SELECT {', '.join(select_cols)} FROM sessions LIMIT ?"
                 rows = conn.execute(sql, (max_rows,)).fetchall()
             return [_row_to_dict(r, set(select_cols)) for r in rows]
+        return _live_or_snapshot(db, _read)
     except (sqlite3.Error, OSError) as exc:
         logger.debug("[hermes_state] recent_sessions() error: %s", exc)
         return []
+
+
+def _skill_view_names(raw: str) -> Iterator[str]:
+    """Yield names requested by top-level skill_view calls, not linked reads."""
+    try:
+        calls = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return
+    for call in calls if isinstance(calls, list) else ():
+        function = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(function, dict) or function.get("name") != "skill_view":
+            continue
+        args = function.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except (ValueError, RecursionError):
+                continue
+        if isinstance(args, dict) and not args.get("file_path"):
+            name = args.get("name")
+            if isinstance(name, str) and name.strip() and name.isprintable():
+                yield name.strip()[:128]
+
+
+def session_skill_views(days: int) -> dict[str, dict[str, dict[str, int]]]:
+    """Read skill views by session and local day; an empty day means undated.
+
+    Scan committed assistant tool metadata, not message content. The message
+    timestamp, not session start, puts a skill view inside the report window.
+    Management calls modify skills and are not loads.
+    """
+    db = state_db_path()
+    if not db.exists():
+        return {}
+    cutoff = (datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+              - timedelta(days=max(1, days))).timestamp()
+    try:
+        def _read(conn):
+            found: dict[str, dict[str, dict[str, int]]] = {}
+            cols = _table_columns(conn, "messages")
+            if not {"session_id", "role", "tool_calls"} <= cols:
+                return {}
+            timestamp = "timestamp" if "timestamp" in cols else "NULL"
+            query = (f"SELECT session_id, {timestamp}, tool_calls FROM messages "
+                     "WHERE role = 'assistant' AND tool_calls IS NOT NULL "
+                     "AND instr(tool_calls, 'skill_view') > 0")
+            params = ()
+            if "timestamp" in cols:
+                query += " AND (timestamp >= ? OR timestamp IS NULL)"
+                params = (cutoff,)
+            for session_id, stamp, raw in conn.execute(query, params):
+                if not session_id:
+                    continue
+                try:
+                    day = datetime.fromtimestamp(float(stamp)).date().isoformat() if stamp is not None else ""
+                except (ValueError, OverflowError, TypeError, OSError):
+                    continue
+                for name in _skill_view_names(raw):
+                    counts = found.setdefault(str(session_id), {}).setdefault(day, {})
+                    if name in counts or len(counts) < 200:
+                        counts[name] = counts.get(name, 0) + 1
+            return found
+        return _live_or_snapshot(db, _read)
+    except (sqlite3.Error, OSError) as exc:
+        logger.debug("[hermes_state] session_skill_views() error: %s", exc)
+        return {}
 
 
 def session_token_totals(session_id: str) -> dict[str, Any]:

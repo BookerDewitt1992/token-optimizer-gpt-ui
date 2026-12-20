@@ -5,8 +5,8 @@
 ## No External Data Transmission
 
 - **No telemetry**: No usage data, analytics, or metrics are sent anywhere.
-- **No runtime network calls**: Zero outbound network requests during normal operation. The only network activity at runtime is a loopback-only (127.0.0.1) dashboard server for local visualization. Install and update checks contact GitHub (`api.github.com`) to verify release integrity; no product data is sent.
-- **No third-party services**: No external APIs, tracking pixels, or data processors.
+- **Network use**: Measurement sends nothing. The dashboard server listens on loopback (127.0.0.1) unless you set a LAN host. An open dashboard page asks Google Fonts for its fonts and GitHub for the star count. Install and update checks contact GitHub (`api.github.com`) to verify release integrity, and the Claude cloud kit's installer downloads its package from the npm registry; no product data is sent. One request you can turn off: Keep-Warm, on by default in Claude Code after a one-line notice in the terminal, asks your own Claude Code to send a short request that resumes the paused session, so that session goes to your model provider again and spends plan limits or API credits. Turn it off with `measure.py keepwarm-decide set off`.
+- **No third-party data processors**: No tracking pixels or analytics services.
 - **No accounts required**: No sign-up, login, or registration.
 
 ## What Token Optimizer Reads
@@ -39,12 +39,20 @@ SQLite database containing per-session aggregates: token counts, model usage, co
 - **Retention:** Configurable via `TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS` (default: unlimited)
 - **Sensitive content:** Contains JSONL file paths which embed the local username as a path component
 
+### Connector Records (connector-records-v1.db)
+
+SQLite database that saves the dashboard from reading every transcript again. For each recent transcript it holds connector and tool names, timestamps, sizes and hashed tool-call ids. It holds no transcript text, tool arguments or results, and transcript paths are hashed. A transcript whose records are anything but names and sizes is not stored.
+
+- **Path:** `<plugin-data>/data/connector-records-v1.db` (owner-only, mode 0600)
+- **Retention:** Capped at 32 MB of records; the oldest transcripts are dropped first. After a complete scan, records of transcripts outside the dashboard's window are removed; a scan that was incomplete (for example, an unreadable line) removes nothing else. A corrupt or foreign file is deleted and rebuilt. `purge` and `cleanup` delete it, and it can be deleted at any time
+- **Sensitive content:** Names of the connectors you use
+
 ### Per-Session File Cache (session stores)
 
 SQLite databases with file read records, content hashes, token estimates, and cached file content (up to 50KB per file). **Cached content is credential-redacted before storage** using 23 pattern types (AWS keys, API tokens, URL query/fragment auth params, etc.).
 
 - **Path:** `<plugin-data>/data/session-store/<session-id>.db`
-- **Retention:** Auto-deleted after 48 hours
+- **Retention:** Expires after 48 hours without use, configurable via `TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS` (1 to 720). Expired stores are removed when the read cache of all sessions is cleared (`measure.py read-cache-clear`); `measure.py purge` removes all of them
 - **Sensitive content:** Cached source code content (credential-redacted). Activity log with tool call summaries.
 
 ### Checkpoints
@@ -86,11 +94,13 @@ The Google Antigravity adapter keeps its own minimal state under
 `~/.gemini/token-optimizer/`:
 
 - **Consent record:** `config.json` with the `antigravity_consent` flag (R20)
-- **Continuity restore:** `restore-context.md`, a capped summary of the most
-  recent session (model, token totals, and — title/workspace permitting — a
-  200-character topic and workspace path). Titles and workspace paths originate
-  from Antigravity's own summaries and are filtered to printable characters
-  before this file is written.
+- **Continuity restore:** `restore-context.md`, a header plus, for the most
+  recently active session, a one-way hash of its normalized workspace folder
+  and, if it ended without a clean shutdown, a fixed crash note. No title,
+  workspace path or model name is written to it. None of this file's text is
+  sent to the model. The hook sends one fixed sentence, only when the previous
+  session in the same folder ended without a clean shutdown, and uses the hash
+  only for that folder check.
 
 The installed plugin payload lives at `~/.gemini/config/plugins/token-optimizer/`
 and is removed by `antigravity-uninstall`.
@@ -131,7 +141,7 @@ You can add your own secret shapes (internal API keys, service tokens, record id
 On first activation, Token Optimizer shows a data notice describing what is stored locally and requires acknowledgment before data collection begins. Hooks exit early (no data collection, no blocking tool calls) until consent is granted.
 
 - Check consent status: `python3 measure.py consent --show`
-- Reset consent: `python3 measure.py consent --reset`
+- Reset consent: `python3 measure.py consent --reset` (the notice appears again at the next session start; hooks and on-by-default keep-warm stay off until you grant consent)
 - Grant consent: `python3 measure.py consent --grant`
 
 Existing users who already saw the v5 welcome notice are automatically considered consented (backward compatible).
@@ -159,7 +169,18 @@ On Claude Code 2.1.243+, Token Optimizer measures whether `subagentPromptCacheTt
 
 ## Usage Recommendations
 
-On Claude Code, a daily background measurement reads your own session transcripts and writes two local files in Token Optimizer's data directory: `usage_recommendations.json` (the current record -- one item each for the compact window and the subagent cache lifetime) and `usage_recommendations_history.jsonl` (one compact line per measurement, capped at 180 lines, used to show measured "wins" after you change a setting yourself). They feed the `recommendations` command and the dashboard's "From your own usage" section. Nothing leaves the machine, and Token Optimizer never writes `autoCompactWindow` or `subagentPromptCacheTtl` for you.
+On Claude Code, a daily background measurement reads your own session transcripts and writes two local files in Token Optimizer's data directory: `usage_recommendations.json` (the current record -- one item each for the compact window and the subagent cache lifetime) and `usage_recommendations_history.jsonl` (one compact line per measurement, capped at 180 lines, used to show measured "wins" after you change a setting yourself). They feed the `recommendations` command and the dashboard's "From your own usage" section. Nothing leaves the machine unless you open the dashboard to your network with a LAN host, and this measurement never writes `autoCompactWindow` or `subagentPromptCacheTtl`. They change only when you approve that change (a compact-window item in the savings plan, or `subagent-cache enable`).
+
+### Hermes hook-delivery heartbeat
+
+When the Hermes plugin's hooks are called, it records that they ran in
+`<hermes-home>/token-optimizer/hook-delivery.json` (0600 on macOS and Linux) so
+`hermes-doctor` can tell real hook delivery from registration alone. It holds
+only per-hook call counts and last-call times, the Python version, and a
+12-character hash of the Hermes home key: no path, user name, session, tool
+input or output. It is rewritten at most once per hook and every 15 seconds,
+and is removed by `hermes-install` (stale evidence), `hermes-install --uninstall`
+(when the plugin is installed) and `measure.py purge`.
 
 ## Data Deletion
 
@@ -177,6 +198,7 @@ Manual deletion: remove the following directories:
 - For Codex: `~/.codex/token-optimizer/`
 - For OpenCode: `~/.local/share/opencode/token-optimizer/`
 - For Cursor: `~/.cursor/token-optimizer/`
+- For Hermes: `~/.hermes/token-optimizer/` (per profile: `<hermes-home>/token-optimizer/`)
 - For Antigravity: `~/.gemini/token-optimizer/` (and, to also remove the hook wiring, `~/.gemini/config/plugins/token-optimizer/`)
 
 ## Claude Code Cloud Sessions
@@ -191,7 +213,7 @@ The cloud setup script (`measure.py cloud-setup-script`) runs inside your cloud 
 
 Locally installed extensions (see `docs/local-extensions.md`) may run inside the session-end flush worker; Token Optimizer ships none by default.
 
-The same privacy guarantees apply across all supported platforms (Claude Code, Codex, OpenCode, Hermes, Copilot, Cursor, Google Antigravity). Data paths vary by platform but the architecture is identical: local-only, zero network, credential-redacted storage.
+The same privacy guarantees apply across all supported platforms (Claude Code, Codex, OpenCode, Hermes, Copilot, Cursor, Google Antigravity). Data paths vary by platform but the architecture is identical: local measurement, no telemetry, credential-redacted storage.
 
 Consent is tracked per-runtime. A user running both Claude Code and Codex must acknowledge consent separately in each runtime. Antigravity collection is additionally gated by the bridge itself (R20): the Antigravity hooks and rollup no-op until `~/.gemini/token-optimizer/config.json` records `antigravity_consent: true`.
 

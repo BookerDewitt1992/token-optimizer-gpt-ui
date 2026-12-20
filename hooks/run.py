@@ -34,6 +34,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # Defense in depth: the launcher script already filters interpreters, but
@@ -41,6 +42,9 @@ from pathlib import Path
 # so later imports don't explode with confusing SyntaxError noise.
 if sys.version_info < (3, 9):
     sys.exit(0)
+
+# The host counts its hook timeout from about here (hook_runtime.budget_after_start).
+_STARTED_WALL = time.time()
 
 
 # Module-level handle so the signal handler can reach the active child when
@@ -236,8 +240,42 @@ def _consent_log_diagnostics(message):
         pass
 
 
+def _own_runtime_choice(plugin_root: Path | None):
+    """The choice `consent --reset|--grant` recorded for a runtime other than
+    Claude Code, read from the file that command writes (measure.CONFIG_PATH);
+    None when it recorded none, and the gate decides as before."""
+    if os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip().lower() in ("", "claude"):
+        return None
+    try:
+        root = plugin_root or Path(__file__).resolve().parent.parent
+        scripts = str(root / "skills" / "token-optimizer" / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import runtime_env
+        runtime = runtime_env.detect_runtime()
+        if runtime == "claude":  # an unknown name in the variable
+            return None
+        from plugin_env import _registered_plugin_data_dirs, resolve_plugin_data_dir
+        data = resolve_plugin_data_dir()
+        folder = data / "config" if data else runtime_env.runtime_home_for(runtime) / "token-optimizer"
+        path = folder / "config.json"
+        if path.is_symlink() or not path.is_file():
+            return None
+        choice = json.loads(path.read_text(encoding="utf-8"))
+        if not choice["enterprise_consent_shown"]:
+            return False
+        # A folder found by name alone may be another plugin's: it can opt out,
+        # never grant over an opt-out recorded elsewhere.
+        return True if data is None or data in _registered_plugin_data_dirs() else None
+    except Exception:
+        return None
+
+
 def _check_consent(plugin_root: Path | None = None) -> bool:
     """Return True if consent is given or assumed. Fail-open on any error."""
+    choice = _own_runtime_choice(plugin_root)
+    if choice is not None:
+        return choice
     try:
         home = Path.home()
 
@@ -653,7 +691,8 @@ def main() -> int:
     # non-ASCII session paths / transcript content (Hebrew, CJK, accented names)
     # never crash a hook with UnicodeDecode/EncodeError. PYTHONUTF8 also makes the
     # child's default open() encoding UTF-8; PYTHONIOENCODING covers its std streams.
-    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
+                 "TOKEN_OPTIMIZER_HOOK_STARTED_WALL": repr(_STARTED_WALL)}
     if script_path.stem == "stop_runner" or script_args[:1] == ["session-end-flush"]:
         # module_runner's parent is this short-lived dispatcher. The detached
         # flush worker must start its lookup above it, at the hook's parent.

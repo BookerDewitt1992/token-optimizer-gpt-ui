@@ -60,12 +60,12 @@ const pricing_1 = require("./pricing");
  * manifest is absent (skill-only install, test sandbox), falls back to the
  * compiled-in constant so the label is never blank.
  */
-const CORE_VERSION_FALLBACK = "5.13.79";
+const CORE_VERSION_FALLBACK = "5.13.88";
 /**
  * OpenClaw adapter version. Source of truth is `openclaw/package.json`; the
  * fallback covers test sandboxes where the manifest is not reachable.
  */
-const ADAPTER_VERSION_FALLBACK = "2.4.26";
+const ADAPTER_VERSION_FALLBACK = "2.4.27";
 function readManifestVersion(manifestPath, fallback) {
     try {
         const raw = fs.readFileSync(manifestPath, "utf-8");
@@ -1217,7 +1217,7 @@ function renderSavings(data) {
         return `<div class="view" id="view-savings">
       ${header}
       ${opportunityPanel}
-      ${pricingCoverage}
+      ${pricingCoverage}${data.savingsEvents.verbosityOutputEstimated?.events ? '<div class="daily-hint">Shorter replies and their re-reads: NOT MEASURED, no un-nudged control yet.</div>' : ''}
       ${measuredCard}
       ${progressCard || `<div class="card">
         <div class="empty-state">
@@ -1375,7 +1375,7 @@ function renderSavings(data) {
     ${cumulative}
     ${levers}
     ${measuredFloor}
-    ${pricingCoverage}
+    ${pricingCoverage}${data.savingsEvents.verbosityOutputEstimated?.events ? '<div class="daily-hint">Shorter replies and their re-reads: NOT MEASURED, no un-nudged control yet.</div>' : ''}
   </div>`;
 }
 function renderSessions(data) {

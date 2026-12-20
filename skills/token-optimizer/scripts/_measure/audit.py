@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat
+from . import _compat, dated_cards, project_md_walk
 
 
 def _read_codex_config() -> dict:
@@ -709,12 +709,11 @@ def measure_components():
             "lines": _measure_facade.count_lines(path),
         }
 
-    # Find project CLAUDE.md files in cwd and parents
-    # Claude Code loads from both <project>/CLAUDE.md and <project>/.claude/CLAUDE.md
-    cwd = _measure_facade.Path.cwd()
+    # Project CLAUDE.md files in cwd and parents: <project>/CLAUDE.md and <project>/.claude/CLAUDE.md
+    cwd, homes = _measure_facade.Path.cwd(), project_md_walk.homes(_measure_facade)
     for parent in [cwd] + list(cwd.parents)[:3]:
-        if parent == _measure_facade.HOME:
-            continue  # Already checked ~/CLAUDE.md
+        if project_md_walk.is_home(_measure_facade, parent, homes):
+            continue  # ~/CLAUDE.md is checked above; the real home is never walked
         candidates = [
             (f"claude_md_project_{parent.name}", parent / "CLAUDE.md"),
             (f"claude_md_project_{parent.name}_dotclaude", parent / ".claude" / "CLAUDE.md"),
@@ -804,8 +803,8 @@ def measure_components():
     # Claude Code injects PROJECT-scoped skills (<cwd>/.claude/skills) into
     # the skill listing for every session in that cwd, exactly like the global
     # ones. Scanning only CLAUDE_DIR under-reported any project that uses them --
-    # measured at 28 skills / ~1,426 frontmatter tokens on one real project, which
-    # made the reported total low by 5-7%. Worse, the miss landed in the
+    # invented example: 10 skills / ~500 frontmatter tokens missed, which
+    # makes the reported total too low. Worse, the miss landed in the
     # "estimated vs real" calibration line, so the number whose whole job is to
     # flag our inaccuracy was quietly absorbing a KNOWN inaccuracy.
     #
@@ -898,7 +897,7 @@ def measure_components():
     # and <cwd>/.claude/agents/, injected into the system prompt like skills.
     # Without this count the "estimated vs real" calibration line silently
     # absorbs the agent frontmatter tokens, understating the reported total
-    # by the same 5-7% the skills half of the agent-scan fix measured.)
+    # just as missing project skills does.)
     agent_count = 0
     agent_tokens = 0
     agent_names = []
@@ -2717,8 +2716,9 @@ def quick_scan(as_json=None):
         )
     elif ctx_window >= 500_000:
         coaching = (
-            "At 1M, Sonnet 4.6 has held the lead on multi-hop reasoning vs earlier Opus\n"
-            "  (GraphWalks: 73.8 vs 38.7 on 4.6). Opus 4.7 narrows this — benchmark your own workload."
+            # No model names or scores here: they go stale with every release.
+            "At 1M, long-context recall still varies by model and by task. Benchmark your own\n"
+            "  workload before relying on the far end of the window."
         )
 
     # Auto-save snapshot for drift detection
@@ -4778,16 +4778,19 @@ def _deterministic_candidates_data(days=None, budget_s=None,
             return _measure_facade.deterministic_candidates.run(runtime, [], lambda *a: ((_measure_facade := _compat.facade()), 0.0)[1], days=days)
         tier = _measure_facade._load_pricing_tier()
 
-        def price(model, fresh, out, cache_read, cache_create, cc_1h, cc_5m):
+        def price(model, fresh, out, cache_read, cache_create, cc_1h, cc_5m, when=None):
             _measure_facade = _compat.facade()
             if not model or model == "unknown":
                 return None
+            day = dated_cards.pricing_day(_measure_facade, model, when)
             if runtime == "codex":
-                return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier)
+                return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier, as_of=day)
             if cc_1h or cc_5m:
                 return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier,
-                                       cache_create_1h=cc_1h, cache_create_5m=cc_5m)
-            return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier)
+                                       cache_create_1h=cc_1h, cache_create_5m=cc_5m, as_of=day)
+            return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier, as_of=day)
+        # deterministic_candidates passes the turn's time when the price asks for it.
+        price.unknown_day = lambda model, when: dated_cards.UNKNOWN_DAY_BASIS if dated_cards.unknown_day(_compat.facade(), model, when) else None
 
         files = [(_measure_facade.Path(jf), mt) for jf, mt, _proj in _measure_facade._find_all_jsonl_files(days=days)
                  if _measure_facade._sidechain_path_reason(jf) is None]
@@ -5661,7 +5664,7 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         # 0 instead of raising ValueError/OverflowError and killing the coach.
         cache_read = _measure_facade._safe_int(total_input * chr_val)
         session_cost = _measure_facade._get_model_cost(dom_model, max(0, total_input - cache_read),
-                                        parsed["total_output_tokens"], cache_read, 0, tier=tier)
+                                        parsed["total_output_tokens"], cache_read, 0, tier=tier, as_of=parsed.get("first_ts"))
         total_session_cost += session_cost
 
         sub_costs = _measure_facade._analyze_subagent_costs(str(jf), tier=tier)

@@ -58,7 +58,8 @@ def test_hooks_config_uses_pre_tool_matcher_and_flat_lifecycle(ai, tmp_path):
     assert len(h["PreToolUse"]) == 1
     assert h["PreToolUse"][0]["matcher"] == "run_command"
     assert h["PreToolUse"][0]["hooks"]
-    # PreInvocation / Stop: flat command handler lists (no matcher).
+    # SessionStart / PreInvocation / Stop: flat handler lists (no matcher).
+    assert isinstance(h["SessionStart"], list) and h["SessionStart"][0]["type"] == "command"
     assert isinstance(h["PreInvocation"], list) and h["PreInvocation"][0]["type"] == "command"
     assert isinstance(h["Stop"], list) and h["Stop"][0]["type"] == "command"
     # The persisted command must bake an absolute trusted python and the
@@ -66,6 +67,30 @@ def test_hooks_config_uses_pre_tool_matcher_and_flat_lifecycle(ai, tmp_path):
     cmd = h["PreInvocation"][0]["command"]
     assert "-E -s" in cmd
     assert "pre-invocation" in cmd
+
+
+def test_hooks_config_skips_pre_tool_use_on_windows(ai, tmp_path, monkeypatch):
+    """Issue #350: the PreToolUse bridge never rewrites on Windows, so it is
+    not registered there (no per-command Python launch, nothing to deny)."""
+    monkeypatch.setattr(ai, "_is_windows", lambda: True, raising=False)
+    h = ai._hooks_config(tmp_path / "bridge.py")["token-optimizer"]
+    assert "PreToolUse" not in h
+    assert h["PreInvocation"][0]["type"] == "command"
+    assert h["Stop"][0]["type"] == "command"
+
+
+def test_reinstall_on_windows_removes_stale_pre_tool_use(ai, tmp_path, monkeypatch):
+    """Issue #350: an install made before the fix registered PreToolUse on
+    Windows; running antigravity-install again must drop that registration."""
+    monkeypatch.setattr(ai, "_is_windows", lambda: False, raising=False)
+    ai.install(home=tmp_path)
+    hooks = ai.plugin_dir(tmp_path) / "hooks.json"
+    assert "PreToolUse" in json.loads(hooks.read_text(encoding="utf-8"))["token-optimizer"]
+    monkeypatch.setattr(ai, "_is_windows", lambda: True, raising=False)
+    ai.install(home=tmp_path)
+    group = json.loads(hooks.read_text(encoding="utf-8"))["token-optimizer"]
+    assert "PreToolUse" not in group
+    assert {"PreInvocation", "Stop"} <= set(group)
 
 
 def test_hooks_config_pre_tool_timeout_bounded(ai, tmp_path):
@@ -94,6 +119,7 @@ def test_install_writes_payload_hooks_plugin_and_consent(ai, tmp_path):
 
     consent = json.loads((ai.data_dir(home) / "config.json").read_text())
     assert consent[ai.CONSENT_KEY] is True
+    assert consent["antigravity_session_start_hook_installed"] is True
     assert result["dry_run"] is False
 
 
@@ -104,7 +130,7 @@ def test_installed_hooks_call_the_installed_bridge(ai, tmp_path):
     ai.install(home=tmp_path)
     pdir = ai.plugin_dir(tmp_path)
     group = json.loads((pdir / "hooks.json").read_text(encoding="utf-8"))["token-optimizer"]
-    cmds = [h["command"] for h in group["PreInvocation"] + group["Stop"]]
+    cmds = [h["command"] for h in group["SessionStart"] + group["PreInvocation"] + group["Stop"]]
     cmds += [h["command"] for g in group["PreToolUse"] for h in g["hooks"]]
     bridge = pdir / "antigravity_hook_bridge.py"
     assert bridge.is_file()

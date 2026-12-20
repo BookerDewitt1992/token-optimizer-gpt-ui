@@ -2,7 +2,7 @@
 
 **Beta (v0.2.2).** The Token Optimizer feature set for [NousResearch Hermes](https://github.com/NousResearch/hermes-agent): smaller terminal and tool output, cheaper re-reads, loop warnings, checkpoints that survive compaction, prior-session hints, cost and quality tracking, and the shared dashboard.
 
-Native Python plugin. Reads Hermes's own `~/.hermes/state.db` read-only. Model-agnostic. No telemetry, no network calls, no Python dependencies.
+Native Python plugin. Reads Hermes's own `~/.hermes/state.db` read-only. Model-agnostic. No telemetry, no Python dependencies.
 
 ## What It Does
 
@@ -25,7 +25,7 @@ Native Python plugin. Reads Hermes's own `~/.hermes/state.db` read-only. Model-a
 
 **Tracking**
 - **Per-turn usage** (`post_api_request`) and a **session rollup** into the shared `trends.db` at session end, with skill usage (`on_skill_lifecycle`) and every compression saving attributed to the session.
-- **Credential safety**: archives, checkpoints and logs are redacted, and Token Optimizer's credential patterns (plus your custom pattern file) are registered with Hermes's own redactor.
+- **Credential safety**: archives, checkpoints and logs are redacted, and Token Optimizer's credential patterns (plus your custom pattern file) are registered with Hermes's own redactor when they meet its rules (for example, at least two literal characters at the start). The `mysql -p`, `sshpass -p` and database URL patterns do not, so they are not shared. The `http://user:password@` pattern is shared with a user name of up to 256 characters and a password of up to 768 characters; a longer one is not matched, and neither is one before an ordinary host name.
 - **`/token-optimizer`** slash command and **`hermes token-optimizer`** CLI subcommand (dashboard).
 
 The full feature-by-feature comparison with Claude Code and Codex is in [`docs/hermes-parity.md`](../docs/hermes-parity.md).
@@ -99,6 +99,10 @@ Saved output can also be read with the command printed under it, for example:
 python3 /path/to/token-optimizer/skills/token-optimizer/scripts/measure.py --runtime hermes expand 8616734fdb056ab2
 ```
 
+## Desktop Bar (Experimental)
+
+An optional, read-only bar above the Hermes Desktop composer: quality, context, cache and savings for the session you are viewing. It is off unless you install it with `hermes-install --enable --desktop-bar` and turn it on in Hermes Desktop. See `desktop/README.md` in this folder of the repository.
+
 ## Turning Features Off
 
 Each feature has its own switch. Set it to `0` in the environment Hermes runs in:
@@ -140,7 +144,7 @@ Compression savings are measured per call and stored with the Hermes session. Se
 - `state.db` is opened read-only (`mode=ro`, `PRAGMA query_only = ON`). Token Optimizer never writes to it.
 - Engines run in short child processes, never inside Hermes. Every hook catches its own errors; a failure leaves Hermes's output and turn exactly as they were. Hooks that run before a tool stay well inside Hermes's hook timeout, because Hermes blocks a tool when that hook times out.
 - Archives and checkpoints are redacted before they are written, and stored with private permissions under `~/.hermes/`. A checkpoint is built from a temporary private file that is deleted right after.
-- No telemetry. No network calls.
+- No telemetry.
 
 ## Model Support
 

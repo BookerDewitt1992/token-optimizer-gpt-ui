@@ -65,6 +65,12 @@ def guard(monkeypatch, tmp_path):
     snapshot.mkdir()
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snapshot))
     monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
+    # The real one is cached, so a codex test run has already answered by now.
+    monkeypatch.setattr(facade, "detect_runtime", lambda: "claude")
+    # The checkpoint worker is a process of its own and inherits this environment.
+    claude.mkdir(exist_ok=True)
+    for name, value in (("CLAUDE_CONFIG_DIR", claude), ("HOME", tmp_path), ("USERPROFILE", tmp_path)):
+        monkeypatch.setenv(name, str(value))
     for attr, value in {
         "CLAUDE_DIR": claude, "SNAPSHOT_DIR": snapshot, "CONFIG_DIR": snapshot,
         "CONFIG_PATH": snapshot / "config.json", "TRENDS_DB": snapshot / "trends.db",
@@ -156,6 +162,38 @@ def test_windows_checkpoint_is_saved_in_the_install_checkpoint_directory(guard, 
     checkpoints = list(facade.CHECKPOINT_DIR.glob("*.md"))
     assert len(checkpoints) == 1
     assert facade._checkpoint_has_restorable_body(checkpoints[0])
+
+
+def test_the_worker_process_sees_only_the_fixture_home(guard, monkeypatch, tmp_path):
+    _, facade, cold_guard, _, transcript, _, _ = guard
+    seen = tmp_path / "seen.json"
+    monkeypatch.setattr(cold_guard, "_WIN_WORKER", (
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "json.load(sys.stdin)\n"
+        f"Path({str(seen)!r}).write_text(json.dumps([str(Path.home()), os.environ['HOME'], os.environ['CLAUDE_CONFIG_DIR']]))\n"
+        "print('true')\n"))
+    assert cold_guard._checkpoint_in_worker(facade, transcript, OLD_SESSION, 10.0) is True
+    assert json.loads(seen.read_text()) == [str(tmp_path), str(tmp_path), str(tmp_path / "claude")]
+
+
+def test_windows_worker_ignores_planted_modules_and_keeps_utf8(guard, monkeypatch, tmp_path):
+    """-I ignores PYTHONPATH (a planted json.py) and the PYTHONUTF8 that hooks/run.py
+    sets, so UTF-8 mode has to be asked for on the command line."""
+    _, facade, cold_guard, _, transcript, _, _ = guard
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    ran = tmp_path / "planted-ran"
+    (planted / "json.py").write_text(f"open({str(ran)!r}, 'w').close()\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(planted))
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    assert cold_guard._checkpoint_in_worker(facade, transcript, OLD_SESSION, 10) is True
+    assert not ran.exists()
+    monkeypatch.setattr(cold_guard, "_WIN_WORKER", (
+        "import json, sys\n"
+        "json.load(sys.stdin)\n"
+        "print(json.dumps(sys.flags.isolated == 1 and sys.flags.utf8_mode == 1))\n"))
+    assert cold_guard._checkpoint_in_worker(facade, transcript, OLD_SESSION, 10) is True
 
 
 def test_windows_guard_rejects_a_late_decision(guard, monkeypatch, capsys):
@@ -310,13 +348,15 @@ def test_windows_checkpoint_timeout_warns(guard, monkeypatch):
     monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
     worker_calls = []
 
-    def timeout(args, **kwargs):
-        assert 0 < kwargs["timeout"] < 2.0
-        assert hook_input["prompt"] not in kwargs["input"]
-        worker_calls.append(kwargs)
-        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+    class TimesOut(subprocess.Popen):
+        def communicate(self, input=None, timeout=None):
+            assert 0 < timeout < 2.0
+            assert hook_input["prompt"] not in input
+            assert all(hook_input["prompt"] not in str(arg) for arg in self.args)
+            worker_calls.append(input)
+            raise subprocess.TimeoutExpired(self.args, timeout)
 
-    monkeypatch.setattr(subprocess, "run", timeout)
+    monkeypatch.setattr(subprocess, "Popen", TimesOut)
     result = cold_guard.bounded_evaluate(facade, hook_input, time.time(), 2.0)
     assert len(worker_calls) == 1
     assert result["kind"] == "warn"
@@ -327,13 +367,179 @@ def test_windows_slow_checkpoint_is_killed_and_other_hooks_continue(guard, monke
     runner, _, cold_guard, _, _, marker, calls = guard
     monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
     monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
-    monkeypatch.setattr(cold_guard, "_WIN_WORKER", "import time; time.sleep(3)")
+    monkeypatch.setattr(cold_guard, "_WIN_WORKER", "import time; time.sleep(30)")
 
     started = time.monotonic()
     assert runner.main() == 0
+    assert time.monotonic() - started < 10  # killed, not waited out; a busy runner starts processes slowly
+    assert list(json.loads(capsys.readouterr().out)) == ["systemMessage"]
+    assert json.loads(marker.read_text())["kind"] == "warn"
+    assert len(calls) == 6
+
+
+def test_windows_slow_process_start_is_inside_the_deadline(guard, monkeypatch, capsys):
+    """subprocess starts its own timeout only after the process exists, so a stalled
+    start (a busy Windows machine) used to hold the prompt for as long as it took."""
+    runner, _, cold_guard, _, _, marker, calls = guard
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
+    real = subprocess.Popen
+
+    class SlowStart(real):
+        def __init__(self, *args, **kwargs):
+            time.sleep(4)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", SlowStart)
+    started = time.monotonic()
+    assert runner.main() == 0
+    # Guard budget 2.0s; 2.8 is the same ceiling as the slow-checkpoint test.
     assert time.monotonic() - started < 2.8
     assert list(json.loads(capsys.readouterr().out)) == ["systemMessage"]
     assert json.loads(marker.read_text())["kind"] == "warn"
+    assert len(calls) == 6
+
+
+@pytest.mark.parametrize("start_delay", [1.0, 0])
+def test_windows_no_write_lands_after_a_timed_out_checkpoint(guard, monkeypatch, tmp_path, start_delay):
+    """The worker is its own process: giving up on it must also stop it."""
+    _, facade, cold_guard, _, transcript, _, _ = guard
+    wrote = tmp_path / "late-write"
+    monkeypatch.setattr(cold_guard, "_WIN_WORKER", (
+        "import json, sys, time\n"
+        "json.load(sys.stdin)\n"
+        f"time.sleep({0 if start_delay else 1.5})\n"
+        f"open({str(wrote)!r}, 'w').close()\n"
+        "print('true')\n"))
+    real, started = subprocess.Popen, []
+
+    class SlowStart(real):
+        def __init__(self, *args, **kwargs):
+            time.sleep(start_delay)
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", SlowStart)
+    began = time.monotonic()
+    assert cold_guard._checkpoint_in_worker(facade, transcript, OLD_SESSION, 0.5) is False
+    assert time.monotonic() - began < 0.9
+    time.sleep(3)  # longer than the delayed start plus the write
+    assert started and all(child.poll() is not None for child in started)
+    assert not wrote.exists()
+
+
+def _fake_clock(monkeypatch, cold_guard):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(cold_guard, "time", SimpleNamespace(monotonic=lambda: clock.now, time=time.time))
+    return clock
+
+
+# Guard budget 2.0. Scheduling delay on top of the worker's allowance and its
+# 0.10 kill grace; the 0.75 one ends after the budget whatever is reserved.
+@pytest.mark.parametrize("delay", [0.0, 0.2, 0.75])
+@pytest.mark.parametrize("saved", [False, True])
+def test_windows_worker_that_uses_its_whole_allowance_still_warns(guard, monkeypatch, capsys, delay, saved):
+    runner, _, cold_guard, _, _, marker, calls = guard
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
+    clock = _fake_clock(monkeypatch, cold_guard)
+
+    def whole_allowance(facade, path, session_id, seconds):
+        clock.now += seconds + cold_guard._KILL_GRACE + delay
+        return saved
+
+    monkeypatch.setattr(cold_guard, "_checkpoint_in_worker", whole_allowance)
+    assert runner.main() == 0
+    late = clock.now - 100.0 >= 2.0
+    assert clock.now - 100.0 < 2.8  # the ceiling of the slow-checkpoint test
+    out = json.loads(capsys.readouterr().out or "{}")
+    # A late decision never holds the prompt, even when the checkpoint was saved.
+    if saved and not late:
+        assert set(out) == {"decision", "reason"}
+        return
+    assert list(out) == ["systemMessage"]
+    state = json.loads(marker.read_text())
+    assert state["kind"] == "warn"
+    assert "prompt_fingerprint" not in state
+    assert len(calls) == 6
+
+
+def test_windows_worker_allowance_leaves_the_whole_warning_budget(guard, monkeypatch):
+    _, facade, cold_guard, hook_input, _, _, _ = guard
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
+    _fake_clock(monkeypatch, cold_guard)
+    given = []
+    monkeypatch.setattr(cold_guard, "_checkpoint_in_worker", lambda *args: given.append(args[3]))
+    assert cold_guard.bounded_evaluate(facade, hook_input, time.time(), 2.0)["kind"] == "warn"
+    # 2.0 budget - 0.25 to warn in - 0.10 to kill the worker = 1.65
+    assert given == [pytest.approx(1.65)]
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_posix_alarm_after_a_checkpoint_attempt_still_warns(guard, monkeypatch, capsys, saved):
+    """A capture the inner alarm could not interrupt in time: the outer alarm is due
+    as soon as the inner one is restored."""
+    runner, _, cold_guard, _, _, marker, calls = guard
+    if not hasattr(cold_guard.signal, "setitimer"):
+        pytest.skip("Requires an in-process interval timer")
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    clock = _fake_clock(monkeypatch, cold_guard)
+
+    def overruns(facade, path, session_id, seconds):
+        clock.now += 2.5
+        if not saved:
+            raise cold_guard.BudgetExceeded(seconds)
+        return True
+
+    monkeypatch.setattr(cold_guard, "_checkpoint_saved", overruns)
+    assert runner.main() == 0
+    assert list(json.loads(capsys.readouterr().out or "{}")) == ["systemMessage"]
+    state = json.loads(marker.read_text())
+    assert state["kind"] == "warn"
+    assert "prompt_fingerprint" not in state
+    assert len(calls) == 6
+
+
+def test_posix_uninterruptible_checkpoint_still_warns(guard, monkeypatch, capsys):
+    """The same loss with the real alarms, held back past both deadlines."""
+    runner, facade, cold_guard, _, _, marker, calls = guard
+    if not hasattr(cold_guard.signal, "setitimer"):
+        pytest.skip("Requires an in-process interval timer")
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    sig = cold_guard.signal
+
+    def blocked(**kwargs):
+        sig.pthread_sigmask(sig.SIG_BLOCK, {sig.SIGALRM})
+        try:
+            time.sleep(2.2)
+        finally:
+            sig.pthread_sigmask(sig.SIG_UNBLOCK, {sig.SIGALRM})
+
+    monkeypatch.setattr(facade, "compact_capture", blocked)
+    assert runner.main() == 0
+    assert list(json.loads(capsys.readouterr().out or "{}")) == ["systemMessage"]
+    assert json.loads(marker.read_text())["kind"] == "warn"
+    assert len(calls) == 6
+    assert sig.getitimer(sig.ITIMER_REAL)[0] == 0
+
+
+@pytest.mark.parametrize("mode", ["warn", "ask"])
+def test_a_recorded_decision_reaches_the_host_after_the_deadline(guard, monkeypatch, capsys, mode):
+    """Once the marker is written this gap is never told again."""
+    runner, facade, cold_guard, _, _, marker, calls = guard
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", mode)
+    monkeypatch.setattr(cold_guard, "_checkpoint_saved", lambda *a: False)
+    monkeypatch.setattr(cold_guard, "_checkpoint_in_worker", lambda *a: False)
+    clock = _fake_clock(monkeypatch, cold_guard)
+
+    def slow_log(*args, **kwargs):
+        clock.now += 5
+
+    monkeypatch.setattr(facade, "_log_compression_event", slow_log)
+    assert runner.main() == 0
+    assert json.loads(marker.read_text())["kind"] == "warn"
+    assert list(json.loads(capsys.readouterr().out or "{}")) == ["systemMessage"]
     assert len(calls) == 6
 
 

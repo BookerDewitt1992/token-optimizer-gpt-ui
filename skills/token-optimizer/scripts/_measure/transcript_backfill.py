@@ -249,7 +249,7 @@ def build_rows(session_uuid, scan, estimate_tokens, tokens_from_chars, input_rat
                             session_uuid, event["model"], "measured", ORIGIN, key))
         else:
             saved = original - compressed
-            rate = input_rate(event["model"])
+            rate = input_rate(event["model"], ts)
             se_rows.append((ts, "tool_archive", saved,
                             None if rate is None else saved * rate / 1e6, session_uuid,
                             "replaced %s (%s chars -> %s chars)" % (
@@ -332,8 +332,8 @@ def run(conn, m, since_date, max_files=None, deadline_seconds=None, report=None)
         ensure_schema(conn)
         tier = m.PRICING_TIERS.get(m._load_pricing_tier(), m.PRICING_TIERS["anthropic"])
 
-        def input_rate(model):
-            card = m._counted_exact_card(model, tier) if model else None
+        def input_rate(model, day=None):
+            card = m._counted_exact_card(model, tier, None, day) if model else None
             rate = (card or {}).get("input")
             return rate if isinstance(rate, (int, float)) else None
 
@@ -407,7 +407,7 @@ def collect_pass(conn, m, drain, budgets, quiet=True):
     except Exception as exc: stats["archive_void_error"] = type(exc).__name__
     from . import compression_fixture_void
     remaining = None if deadline is None else max(0.0, deadline - (time.monotonic() - started))
-    try: stats["fixture_void"] = compression_fixture_void.collect(conn, m._counted_event_utc, m.CLAUDE_DIR / "projects", deadline_seconds=remaining)
+    try: stats["fixture_void"] = {} if not compression_fixture_void.applies(m) else compression_fixture_void.collect(conn, m._counted_event_utc, m.CLAUDE_DIR / "projects", deadline_seconds=remaining)
     except Exception as exc: stats["fixture_void_error"] = type(exc).__name__
     from . import lean_resume_receivers
     remaining = None if deadline is None else max(0.0, deadline - (time.monotonic() - started))
