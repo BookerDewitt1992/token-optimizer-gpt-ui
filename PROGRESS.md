@@ -17,3 +17,11 @@ Die gezielte Prozessprüfung belegt für das laufende ChatGPT den npm-App-Server
 Der getestete Build besitzt ein eigenes Rendererarchiv. Der neue Adapter nutzt für Codex das erste Portal im Composer, für normale ChatGPT-Chats ein separates Formular. Die Leiste sitzt im Dokumentfluss. Der [Hostbefund](desktop/token-optimizer-chatgpt-desktop/HOST_EVIDENCE.md) und die [Funktionsmatrix](FEATURE_PARITY.md) halten die Anker und Grenzen fest.
 
 Beide App-Server erkennen die registrierten Einstiege des [Dashboards](desktop/token-optimizer-chatgpt-desktop/DASHBOARD.md). Der Offline-Modus des eingebetteten Berichts umfasst alle elf Ansichten. Die [Übergabe](desktop/token-optimizer-chatgpt-desktop/HANDOFF.md) bleibt vor dem Kopieren prüfbar. Die native Testkopie startet unter Wayland mit eigenem Profil. Ein angemeldeter Testthread war nicht verfügbar.
+
+## 20.12.2026 · Geprüfte lokale Vorschau
+
+**Aktueller Einstieg** ist [INSTALL_CHATGPT_DESKTOP.md](INSTALL_CHATGPT_DESKTOP.md). Die temporäre Testkopie liegt unter `/tmp/to-ui-verify/token-optimizer-lab`. Nach einer Bereinigung des temporären Dateisystems aus dem Branch neu erstellen. Marktplatz und Dashboard sind nur im Testprofil eingerichtet. Es wurden keine Nutzer-Hooks aktiviert. Die System-App, ihr Profil und die Remotes wurden nicht verändert.
+
+Der erste native Komponententest zeigte, dass Owl keine weitere App-Seite als privilegierten Frame lädt. Die neue Dashboard-Komponente bleibt im bestehenden Dokument. Alle elf Ansichten, Messupdates und Layoutprüfungen liefen in der zusätzlichen kurzlebigen Owl-Kopie mit synthetischen Daten. Der [Testbericht](TEST_REPORT.md) hält die Resultate und die Grenzen fest.
+
+Als Nächstes die [Abnahme im angemeldeten Testprofil](ROADMAP.md) durchführen. Ein erneuter Einstieg sollte mit der Paketdiagnose beginnen, danach nur geänderte Schnittstellen nachprüfen. Keine Freigabe für eine produktive Installation, Netzwerk-Tests mit dem Nutzerkonto, Modellaufrufe der Erweiterung oder Veröffentlichung erteilt.
