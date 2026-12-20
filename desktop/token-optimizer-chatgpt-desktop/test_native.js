@@ -153,6 +153,21 @@
       const facts = current.querySelector('.sessionFacts')
       assert(tools ? facts.textContent.includes(tools + ' Tool-Aufrufe') : facts.hidden)
     }
+    const report = (method,params) => {
+      const data = {type:'mcp-notification',hostId:'local',method,params:{threadId:id,turnId:'one',...params}}
+      assert(sessions.receive({source:owner,origin:owner.location.origin,ports:[],data}, owner))
+      band.draw()
+    }
+    const restored = band.host.shadowRoot
+    restored.querySelector('.context').click()
+    report('thread/compacted',{})
+    assert(restored.querySelector('.comparison').hidden)
+    assert(restored.querySelector('.quality b').textContent === '–')
+    report('thread/tokenUsage/updated',{tokenUsage:{
+      last:{totalTokens:2000},modelContextWindow:10000,total:{totalTokens:101000}}})
+    assert(!restored.querySelector('.comparison').hidden)
+    assert(restored.querySelector('.change span').textContent === '3.000 Token weniger')
+    assert(restored.querySelector('.quality b').textContent === '–')
     console.info('token-optimizer: component checks passed')
   } finally {
     band?.remove()

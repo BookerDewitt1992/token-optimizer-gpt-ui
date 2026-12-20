@@ -12,6 +12,9 @@ import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("compact_hooks.py").resolve()
+sys.path.insert(0, str(SCRIPT.parent))
+import metrics
+
 A = "12345678-2222-3333-4444-555555555555"
 B = "87654321-2222-3333-4444-555555555555"
 
@@ -36,23 +39,37 @@ class CompactHooks(unittest.TestCase):
         self.cps = self.home / "token-optimizer/checkpoints"
         self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home.parent),
                     "CODEX_HOME": str(self.home), "LANG": "C.UTF-8"}
-        self.config = self.export("--with-restore")
+        self.config = self.export("--with-restore", "--with-progressive")
         self.add_session(A, "Bring the red bicycle to the workshop")
 
-    def export(self, *args):
+    def export(self, *args, selected=None):
+        data = None
+        if selected is not None:
+            args = (*args, "--only-selected")
+            data = json.dumps(selected).encode()
         raw = subprocess.check_output([sys.executable, "-I", "-B", SCRIPT, "--print-config",
-                                       "--home", self.home, *args], env=self.env, timeout=5)
+                                       "--home", self.home, *args], env=self.env, timeout=5,
+                                      input=data, stderr=subprocess.PIPE)
         return json.loads(raw)
 
     def transcript(self, sid):
         return self.sessions / f"rollout-2026-12-01T22-30-00-{sid}.jsonl"
 
-    def add_session(self, sid, msg):
+    def add_session(self, sid, msg, tokens=40000):
         self.transcript(sid).write_text(
             record("session_meta", id=sid)
+            + record("event_msg", type="task_started", turn_id="turn-1")
             + record("event_msg", type="user_message", message=msg)
             + record("event_msg", type="agent_message", message="We decided to inspect the wheels.")
-            + usage(40000), encoding="utf-8")
+            + usage(tokens), encoding="utf-8")
+
+    def append(self, text, sid=A):
+        with self.transcript(sid).open("a", encoding="utf-8") as f:
+            f.write(text)
+
+    def bands(self, sid=A):
+        return sorted(int(cp.stem.rsplit("-", 1)[1])
+                      for cp in self.cps.glob(f"{sid}-*-progressive-*.md"))
 
     def compact(self, sid=A):
         with self.transcript(sid).open("a", encoding="utf-8") as f:
@@ -67,6 +84,8 @@ class CompactHooks(unittest.TestCase):
         data = {"hook_event_name": event, "session_id": sid, "transcript_path": str(self.transcript(sid))}
         if event == "SessionStart":
             data.update(source="compact")
+        elif event == "Stop":
+            data.update(turn_id="turn-1", stop_hook_active=False, last_assistant_message="unused")
         else:
             data.update(trigger="manual", turn_id="turn-1")
         data.update(changes)
@@ -74,7 +93,9 @@ class CompactHooks(unittest.TestCase):
         p = subprocess.run(shlex.split(cmd), input=json.dumps(data), text=True, capture_output=True,
                            env=self.env, cwd=self.home, timeout=20, check=True)
         self.assertNotIn(str(self.home), p.stderr)
-        if event != "SessionStart":
+        if event == "Stop":
+            self.assertEqual(json.loads(p.stdout), {})
+        elif event != "SessionStart":
             self.assertEqual(p.stdout, "")
         return p.stdout
 
@@ -84,6 +105,10 @@ class CompactHooks(unittest.TestCase):
         self.assertFalse((self.home / "hooks.json").exists())
         self.assertFalse(self.cps.exists())
         self.assertIn("SessionStart", self.config["hooks"])
+        self.assertNotIn("Stop", self.export("--with-restore")["hooks"])
+        progressive = self.export("--with-progressive")["hooks"]
+        self.assertEqual(set(progressive), {"PreCompact", "PostCompact", "Stop"})
+        self.assertNotIn("matcher", progressive["Stop"][0])
         staged = self.export("--script", "/tmp/final copy/compact_hooks.py")
         cmd = staged["hooks"]["PreCompact"][0]["hooks"][0]["command"]
         self.assertIn("/tmp/final copy/compact_hooks.py", shlex.split(cmd))
@@ -92,12 +117,127 @@ class CompactHooks(unittest.TestCase):
                              env=self.env, capture_output=True, timeout=5)
         self.assertNotEqual(bad.returncode, 0)
 
+    def test_explicit_chat_filter_applies_before_capture_and_restore(self):
+        full = self.config
+        self.add_session(B, "Repair the blue car")
+        self.hook("PreCompact", B)
+        self.compact(B)
+        self.hook("PostCompact", B)
+        previous = self.report(B)
+        self.append(usage(52000), B)
+        self.config = self.export("--with-restore", "--with-progressive", selected=[A])
+        self.assertNotIn(A, json.dumps(self.config))
+        for event in self.config["hooks"]:
+            self.assertIn("--thread-hash=", self.config["hooks"][event][0]["hooks"][0]["command"])
+        self.assertEqual(self.hook("SessionStart", B), "")
+        self.hook("PreCompact", B)
+        self.hook("Stop", B)
+        self.assertEqual(self.report(B), previous)
+        self.assertEqual(self.bands(B), [])
+        self.hook("Stop")
+        self.assertEqual(self.bands(), [50])
+        self.config = full
+        self.assertIn("blue car", self.hook("SessionStart", B))
+        for invalid in ([], [A, A], [A, "wrong"], "all"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.export(selected=invalid)
+
+    def test_progressive_thresholds_and_concurrent_stop(self):
+        self.add_session(A, "Bring the red bicycle", tokens=12784)
+        self.hook("Stop")  # 12,799 / 64,000, just below 20 percent
+        self.assertEqual(self.bands(), [])
+        self.append(usage(12785))
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            list(pool.map(self.hook, ["Stop", "Stop"]))
+        self.assertEqual(self.bands(), [20])
+        first = next(self.cps.glob(f"{A}-*-progressive-20.md"))
+        sidecar = json.loads(first.with_suffix(".json").read_bytes())
+        self.assertEqual((sidecar["session_id"], sidecar["fill_pct"]), (A, 20))
+        self.assertEqual(first.stat().st_mode & 0o777, 0o600)
+        for n in (41585, 31985, 41585, 51185):
+            self.append(usage(n))
+            self.hook("Stop")
+        self.assertEqual(self.bands(), [20, 65, 80])
+        # Count the actual files written by the engine through the same
+        # metadata-only reader that feeds the status bar.
+        counts = metrics.checkpoint_stats(self.home, self.transcript(A), A)
+        self.assertEqual(counts["checkpoints"], 3)
+        self.assertGreater(counts["checkpointAtMs"], 0)
+        self.assertEqual(self.hook("SessionStart"), "")
+        self.assertFalse((self.cps / f"desktop-compact-{A}.json").exists())
+
+    def test_progressive_reset_requires_fresh_usage(self):
+        self.hook("Stop")
+        self.hook("PreCompact")
+        self.compact()
+        self.hook("PostCompact")
+        paired = self.report()
+        self.hook("Stop")  # replacement_history alone does not count
+        self.append(usage(40000))  # repeated pre-compaction report
+        self.hook("Stop")
+        self.assertEqual(self.bands(), [50])
+        self.append(record("event_msg", type="task_started", turn_id="turn-2")
+                    + record("event_msg", type="user_message", message="Visit the bakery.")
+                    + usage(22385))
+        self.hook("Stop", turn_id="turn-2")
+        self.assertEqual(self.bands(), [35, 50])
+        self.assertEqual(self.report(), paired)
+        recovered = self.hook("SessionStart")
+        self.assertIn("red bicycle", recovered)
+        self.assertNotIn("bakery", recovered)
+
+    def test_progressive_turn_identity_and_missing_data(self):
+        self.hook("Stop", turn_id="wrong-turn")
+        self.hook("Stop", stop_hook_active=True)
+        self.hook("Stop", stop_hook_active=None)
+        self.append(record("turn_context", turn_id="turn-2"))
+        self.hook("Stop", turn_id="turn-2")
+        self.append(record("event_msg", type="token_count", info={
+            "model_context_window": 64000, "total_token_usage": {"input_tokens": 55000}}))
+        self.hook("Stop", turn_id="turn-2")
+        self.append(usage(52000) + '{"type":')
+        self.hook("Stop", turn_id="turn-2")
+        self.assertEqual(self.bands(), [])
+        self.append('"bad"}\n' + record("session_meta", id=B) + usage(52000))
+        self.hook("Stop", turn_id="turn-2")
+        self.assertEqual(self.bands(), [])
+
+    def test_progressive_parallel_guard_and_changed_source(self):
+        self.add_session(B, "Repair the blue car", tokens=52000)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda sid: self.hook("Stop", sid), [A, B]))
+        self.assertEqual(self.bands(), [50])
+        self.assertEqual(self.bands(B), [80])
+        first = next(self.cps.glob(f"{A}-*-progressive-*.md")).read_text()
+        self.assertIn("red bicycle", first)
+        self.assertNotIn("blue car", first)
+        self.add_session(A, "A changed transcript with a different objective", tokens=52000)
+        self.hook("Stop")
+        self.assertEqual(self.bands(), [50])
+
+    def test_progressive_duplicates_and_failed_capture_are_not_confirmed(self):
+        other = self.sessions / f"rollout-2026-12-01T22-35-00-{A}.jsonl"
+        other.write_bytes(self.transcript(A).read_bytes())
+        self.hook("Stop")
+        self.assertEqual(self.bands(), [])
+        other.unlink()
+        self.env["TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE"] = str(self.home / "missing.json")
+        self.hook("Stop")
+        report = self.cps / f"desktop-progress-{A}.json"
+        self.assertFalse(report.exists())
+        del self.env["TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE"]
+        self.hook("Stop")
+        self.assertEqual(self.bands(), [50])
+        self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("bicycle", report.read_text())
+
     def test_pair_and_restore_once(self):
         self.hook("PreCompact")
         self.hook("PreCompact")
         self.assertEqual(len(list(self.cps.glob("*.md"))), 1)
         pre = self.report()
         self.assertEqual(pre["before"]["context_tokens"], 40015)
+        self.assertEqual(pre["before"]["context_source"], "last_token_usage")
         self.assertIsNotNone(pre["before"]["resource_health"])
         self.assertNotIn("bicycle", json.dumps(pre))
         self.assertEqual((self.cps / pre["checkpoint"]).stat().st_mode & 0o777, 0o600)
@@ -111,12 +251,35 @@ class CompactHooks(unittest.TestCase):
         self.hook("PostCompact")
         after = self.report()["after"]
         self.assertEqual(after["compactions"], 1)
+        self.assertEqual(after["context_source"], "replacement_estimate")
         self.assertIsNone(after["grade"])  # No observations after compaction yet.
         self.assertEqual(self.hook("SessionStart", source="resume"), "")
         recovered = json.loads(self.hook("SessionStart"))["hookSpecificOutput"]
         self.assertEqual(recovered["hookEventName"], "SessionStart")
         self.assertIn("red bicycle", recovered["additionalContext"])
         self.assertEqual(self.hook("SessionStart"), "")
+
+    def test_pair_separates_cumulative_and_fresh_usage(self):
+        self.append(record("event_msg", type="token_count", info={
+            "model_context_window": 64000, "total_token_usage": {"input_tokens": 55000}}))
+        self.hook("PreCompact")
+        before = self.report()["before"]
+        self.assertIsNone(before["context_source"])
+        self.assertIsNone(before["context_tokens"])
+        self.assertIsNone(before["resource_health"])
+        self.compact()
+        self.append(usage(5000))
+        self.hook("PostCompact")
+        after = self.report()["after"]
+        self.assertEqual(after["context_source"], "last_token_usage")
+        self.assertEqual(after["context_tokens"], 5015)
+
+    def test_concatenated_threads_cannot_enter_recovery(self):
+        self.append(record("session_meta", id=B)
+                    + record("event_msg", type="user_message", message="Repair the blue car."))
+        self.hook("PreCompact")
+        self.assertFalse(list(self.cps.glob("*.md")))
+        self.assertFalse((self.cps / f"desktop-compact-{A}.json").exists())
 
     def test_parallel_threads(self):
         self.add_session(B, "Repair the blue car")
@@ -186,7 +349,8 @@ class CompactHooks(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("GPT_UI_TEST_APP_SERVER"), "Optional isolated hooks/list check")
     def test_local_registration_without_trust(self):
         binary = os.environ["GPT_UI_TEST_APP_SERVER"]
-        (self.home / "hooks.json").write_text(json.dumps(self.config))
+        config = self.export("--with-restore", "--with-progressive", selected=[A, B])
+        (self.home / "hooks.json").write_text(json.dumps(config))
         with subprocess.Popen([binary, "app-server", "--stdio"], cwd=self.home.parent, env=self.env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, bufsize=0) as server:
@@ -206,7 +370,7 @@ class CompactHooks(unittest.TestCase):
                         self.assertEqual(entry["errors"], [])
                         own = [h for h in entry["hooks"] if h["source"] == "user"]
                         self.assertEqual({h["eventName"] for h in own},
-                                         {"preCompact", "postCompact", "sessionStart"})
+                                         {"preCompact", "postCompact", "sessionStart", "stop"})
                         self.assertTrue(all(h["trustStatus"] == "untrusted" for h in own))
                         return
                 self.fail("No hooks/list response")

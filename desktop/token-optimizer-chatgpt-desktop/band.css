@@ -47,6 +47,17 @@ i { width:15px; height:15px; border-radius:50%; flex:none;
 .details,#explanation { border-top:1px solid var(--edge); padding:10px 13px }
 #explanation { background:color-mix(in srgb,var(--accent) 5%,var(--paper)); overflow-wrap:anywhere }
 #explanation p { margin:3px 0 }
+.comparison { margin:9px 0; padding:9px 11px; border:1px solid var(--edge);
+  border-radius:10px; background:var(--paper); font-variant-numeric:tabular-nums }
+.change { display:flex; flex-wrap:wrap; gap:3px 8px; justify-content:space-between; font-weight:600 }
+.change [data-trend=down] { color:var(--accent) }
+.change [data-trend=up] { color:var(--warn) }
+.levels { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:4px 10px;
+  align-items:center; margin:7px 0; color:var(--muted) }
+.levels b { text-align:end }
+.levels > div { background:var(--track); height:7px; border-radius:5px }
+.levels > div > div { background:var(--muted); height:100%; border-radius:inherit }
+.levels > div:last-of-type > div { background:var(--accent) }
 #explanation .dismissFact { float:right; font-size:17px; line-height:1; margin:-5px -5px 0 6px }
 .assessment,.compactCopy { margin-top:7px; color:var(--accent); border:1px solid var(--edge) }
 .sessionFacts { margin-block:7px 4px; font-weight:550; overflow-wrap:anywhere }

@@ -16,6 +16,12 @@ Die Leiste und die Chatansicht übernehmen Sitzungsalter, Tool-Aufrufe, Kompakti
 
 Cache-Ablauf und nachweislich vermiedene Modelltoken bleiben ohne verlässliche Quelle offen. Die [Funktionsmatrix](FEATURE_PARITY.md) und die [bekannten Grenzen](KNOWN_LIMITATIONS.md) trennen die erreichte Abdeckung von den verbleibenden Abnahmetests.
 
+## Phase 3 · Begonnen
+
+Die Kontextkarte zeigt bei ausreichenden Live-Werten die Belegung vor und nach der Kompaktierung. Der optionale [Checkpoint-Export](desktop/token-optimizer-chatgpt-desktop/COMPACTION.md) ergänzt die automatischen Zwischenstände bei 20, 35, 50, 65 und 80 Prozent. Der Export kann alle Hooks auf einzeln freigegebene Testthreads beschränken. Die Registrierung in zwei Codex-Versionen wurde mit ausgeschaltetem Vertrauen geprüft. Die angemeldete Vorschau läuft weiterhin ohne aktivierte Hooks.
+
+Als Nächstes den Zeitpunkt der Zustellung von `Stop`, `PreCompact` und `PostCompact` in einem eigens dafür freigegebenen Testprofil prüfen. Danach den Erhalt der Aufgaben, Entscheidungen und offenen Punkte beim Wiederanlauf auswerten. Weitere Aufgaben bleiben Start Fresh, die sichere Kürzung von Tool-Ausgaben, Delta Reads, Strukturkarten und Schleifenerkennung.
+
 ## Nächster Abnahmeschritt
 
 Weitere manuelle Tests erfolgen in der separaten Vorschau. Die erste Testanfrage hat der Nutzer selbst gesendet. Die Erweiterung startet keine Modellaufrufe.

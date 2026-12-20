@@ -364,9 +364,23 @@ export class Sessions {
       case 'thread/tokenUsage/updated': {
         const u = p.tokenUsage
         const input = count(u.last.inputTokens), output = count(u.last.outputTokens)
-        live.contextTokens = input != null && output != null
+        const context = input != null && output != null
           ? count(input + output) : count(u.last.totalTokens)
         live.contextWindow = count(u.modelContextWindow) || null
+        const before = record.beforeCompact
+        // A replay can match an independent fresh assessment. It does
+        // not establish a second, distinct observation for comparison.
+        const replay = before && before.window === live.contextWindow && before.total === u.total.totalTokens &&
+          before.tokens === context
+        if (before && !replay) {
+          record.beforeCompact = null
+          if (before.window === live.contextWindow && context > 0 && context <= before.window &&
+              count(u.total.totalTokens) > before.total && now >= record.compactedAt) {
+            record.comparison = { before:before.tokens, after:context, window:before.window, at:record.compactedAt }
+          }
+        }
+        if (record.comparison?.window !== live.contextWindow) record.comparison = null
+        live.contextTokens = context
         for (const k of usageFields) live[k] = count(u.total[k])
         record.contextAt = record.totalAt = now
         break
@@ -407,6 +421,11 @@ export class Sessions {
         if (signal.compact) {
           motion(record, now, 'compact-end')
           live.compactions = (live.compactions ?? 0) + 1
+          // Compare only two actual host observations in this window. This
+          // difference can include new input and never measures avoided usage.
+          record.comparison = null
+          record.beforeCompact = live.contextTokens > 0 && live.contextTokens <= live.contextWindow && live.totalTokens > 0
+            ? {tokens:live.contextTokens, window:live.contextWindow, total:live.totalTokens} : null
           live.contextTokens = null
           record.contextAt = record.compactedAt = now
         } else {
@@ -472,6 +491,9 @@ export class Sessions {
       values.rememberedAtMs = rememberedAt
     }
     values.usageAtMs = Math.max(contextAt, totalAt, rememberedAt ?? 0) || null
+    if (record?.comparison && !values.rememberedAtMs && fileAt <= (record.contextAt ?? 0)) {
+      values.contextComparison = {...record.comparison}
+    }
     if (watching) {
       values.quality = watchedQuality(imported, file.quality.checkedAtMs, values, record, now)
       // These totals cover the complete matching rollout. Never add counts

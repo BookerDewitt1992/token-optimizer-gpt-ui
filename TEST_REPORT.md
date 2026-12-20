@@ -1,4 +1,13 @@
 # Testbericht vom 20.12.2026
+## Phase 3 · Zwischenstände und grafischer Vergleich
+
+**155 verschiedene automatisierte Tests bestanden.** Die 96 Python-Tests aus dem Phase-2-Lauf einschließlich des Installationszyklus ergänzen 16 Kompaktierungstests und 43 Node-Tests. Der zweite Durchlauf der 16 Hook-Tests mit der anderen Codex-Version wird nicht doppelt gezählt. Browser und native Komponententests kommen separat hinzu.
+
+* Der Test mit dem gebündelten Codex und der CLI 0.177.3 prüfte über `hooks/list` die vier gefilterten Einträge `PreCompact`, `PostCompact`, `SessionStart` und `Stop`. Sie blieben in beiden temporären Profilen `untrusted`. Die Tests für den Ablauf führten die exportierten Befehle mit synthetischen Eingaben aus. Der Messadapter erkannte alle drei von der Engine erzeugten Zwischenstände im Stufentest.
+* Die Kontextkarte zeigt die letzte Live-Belegung vor und die erste neue nach einer Kompaktierung. Eine Wiederholung identischer Zähler darf die anschließende Qualitätsbewertung nicht blockieren. Der erste Umbau verwarf diese Meldung vollständig. Der bestehende Test erkannte das Problem. Die korrigierte Version überspringt nur den Vergleich. Weitere Tests prüfen Fensterwechsel, Zählerrückgang, Kontowechsel, fehlende Messungen und Zunahme der Belegung.
+* Firefox 153.0 prüfte die Grafik bei 660 Pixeln Leistenbreite und den Umbruch bei 320 Pixeln Fensterbreite. Im synthetischen Beispiel sank die Belegung von 164.000 auf 42.000. Die Differenz von 122.000 floss nicht in die Ersparnis ein. Die elf Dashboard-Ansichten bestanden im eingebetteten und im MCP-Modus.
+* In der separaten Offline-Kopie bestätigte `smoke.py --components` die Kontextkarte mit 5.000 und 2.000 Token, die Differenz von 3.000 und das Verwerfen der veralteten Qualitätsnote. Zusätzlich waren der lokale App-Server, die Leiste im Test-DOM und das Dashboard verfügbar.
+* Nach `update-adapter` und `diagnose` startete die angemeldete Vorschau nur mit der bisherigen Einzelbindung. Der Renderer meldete `weekly gauge ready`, `thread in viewport`, `startup quality visible`, `live quality visible` und `live quality refreshed`. Keine Nachricht gesendet, keine reale Kompaktierung ausgelöst und keine Hooks für das angemeldete Profil eingerichtet.
 ## Phase 2 · Getrennte Freigaben und Sitzungszahlen
 
 * **41 Node-Tests** für Ereignisse, Verlauf und Anzeige. Neue Fälle prüfen Sitzungssummen ohne Doppelzählung, fremde ID, unplausible Zeitangaben und Ablauf der Bestätigung.

@@ -78,7 +78,14 @@ function mount({ parent, chat, home, id }) {
     <div id="explanation" role="region" aria-labelledby="fact-title" hidden>
       <button type="button" class="dismissFact" aria-label="Erklärung schließen">×</button>
       <strong id="fact-title"></strong>
-      <p class="factBody"></p><small class="factNote"></small>
+      <p class="factBody"></p>
+      <div class="comparison" hidden>
+        <div class="change"><strong></strong><span></span></div>
+        <div class="levels"><span>Vorher</span><div><div></div></div><b></b>
+          <span>Danach</span><div><div></div></div><b></b></div>
+        <small>Der erste Aufruf danach kann neue Eingaben enthalten. Der Vergleich zeigt die Kontextbelegung, keine abrechenbare Ersparnis.</small>
+      </div>
+      <small class="factNote"></small>
       <button type="button" class="assessment" aria-haspopup="dialog">Zur Qualitätsbewertung</button>
       <button type="button" class="compactCopy">/compact kopieren</button>
       <small role="status" class="compactNote"></small>
@@ -265,6 +272,21 @@ function mount({ parent, chat, home, id }) {
   }
   function explain(s, { parts, score, gradeLabel, five, week, now }) {
     const key = selected.dataset.mark
+    const change = key === 'context' && s.contextComparison
+    $('.comparison').hidden = !change
+    if (change) {
+      const diff = change.after - change.before
+      $('.change strong').textContent = 'Kompaktierung · ' + time(change.at)
+      $('.change span').textContent = diff === 0 ? 'Belegung unverändert'
+        : exactTokens(Math.abs(diff)) + (diff < 0 ? ' Token weniger' : ' Token mehr')
+      $('.change span').dataset.trend = diff < 0 ? 'down' : diff > 0 ? 'up' : 'flat'
+      const tracks = root.querySelectorAll('.levels > div > div')
+      const labels = root.querySelectorAll('.levels b')
+      for (const [i,n] of [change.before,change.after].entries()) {
+        tracks[i].style.width = 100 * n / change.window + '%'
+        labels[i].textContent = exactTokens(n)
+      }
+    }
     const quota = key === 'five' ? five : week
     const value = selected.querySelector('b').textContent
     const local = !id ? (chat ? 'Dieser Chat hat keine lokalen Codex-Messwerte.'
@@ -276,7 +298,11 @@ function mount({ parent, chat, home, id }) {
         body = local || (s.contextPercent == null ? 'Aktuelle Belegung unbekannt.'
           : exactTokens(s.contextTokens) + ' von ' + exactTokens(s.contextWindow) +
             ' Token im letzten Aufruf. Belastung ' + parts.pressure.toLowerCase() + '.')
-        if (id) detail = 'Mit /compact fasst Codex den bisherigen Verlauf zusammen. Das kann Details kosten und Token verbrauchen. Sichere wichtige Entscheidungen vorher.'
+        if (id) {
+          const checkpoint = s.checkpointAtMs ? 'Letzter Checkpoint am ' + time(s.checkpointAtMs) + '. '
+            : s.checkpoints === 0 ? 'Noch kein Checkpoint für diesen Chat. ' : ''
+          detail = checkpoint + 'Mit /compact fasst Codex den bisherigen Verlauf zusammen. Das kann Details kosten und Token verbrauchen. Sichere wichtige Entscheidungen vorher.'
+        }
         break
       case 'quality':
         title = 'Kontextqualität'

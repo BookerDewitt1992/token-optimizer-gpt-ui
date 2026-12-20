@@ -134,7 +134,7 @@ python3 -I -B "$adapter/install.py" update-renderer --root "$lab"
 
 Die Aktion erhält Testprofil, Berichte, Hooks und Backend. Sie bricht bei laufender Vorschau, abweichender Version oder beschädigtem Abbild ab. Ein zweiter Lauf mit demselben Build ändert keine Datei.
 
-Für Änderungen an `metrics.py` oder `publish.py` bei identischer Engine genügt `update-adapter`. Die Aktion erneuert auch das Rendererarchiv bei Bedarf und erhält die Dashboard-Registrierung.
+Für Änderungen an `metrics.py`, `publish.py` oder `compact_hooks.py` bei identischer Engine genügt `update-adapter`. Die Aktion erneuert auch das Rendererarchiv bei Bedarf und erhält die Dashboard-Registrierung.
 
 ```fish
 python3 -I -B "$adapter/install.py" update-adapter --root "$lab"
@@ -142,11 +142,13 @@ python3 -I -B "$adapter/install.py" update-adapter --root "$lab"
 
 ## Dashboard
 
-In einem lokalen Codex-Thread öffnet **Dashboard → Dieser Chat** die laufende Auswertung direkt. Sie benötigt keine Datei. Nur die vom Host beobachteten Werte und gegebenenfalls die ausdrücklich verbundene Messdatei dieses Chats fließen ein. Der Quellhinweis unterscheidet den Live-Stand, gespeicherte Zähler und eine Messdatei.
+In einem lokalen Codex-Thread öffnet **Dashboard → Dieser Chat** die laufende Auswertung direkt. Sie benötigt keine Datei. Neben Hostwerten können die freigegebene lokale Bewertung oder eine manuell verbundene Messdatei die Anzeige ergänzen. Der Quellhinweis unterscheidet den Live-Stand, gespeicherte Zähler, die automatische Verbindung und eine Messdatei.
 
 **Details → Kompakt** reduziert die Höhe. Cache und gemeldete Kontingente bleiben beschriftet und brechen bei Bedarf um. Ein 5-Stunden-Fenster erscheint nur bei einem entsprechenden Messwert. Ohne Kompaktmodus erscheint oberhalb der Messwerte eine zusätzliche Zeile mit der Tokensumme oder dem aktuellen Status. Warnungen und vorhandene Einsparungen erscheinen auch im Kompaktmodus.
 
 Ein Klick auf eine Kennzahl öffnet ihre Erklärung. Erneut klicken oder bei Fokus in der Leiste Escape drücken, um sie zu schließen. **Qualität → Zur Qualitätsbewertung** öffnet die Dateiverbindung im Chat-Dashboard. **Kontext → /compact kopieren** schreibt bei verfügbarem Zwischenablagezugriff nur den [offiziellen Befehl](https://learn.chatgpt.com/docs/reference/slash-commands) in die Zwischenablage. Die Eingabe bleibt unangetastet. Vor dem manuellen Ausführen wichtige Details sichern. Eine Kompaktierung kann Tokens verbrauchen.
+
+Nach einer Kompaktierung im selben Fenster zeigt **Kontext** die Belegung vor und nach dem Ereignis als Balken. Beide Werte müssen vom Host stammen und sich auf dieselbe Fenstergröße beziehen. Die erste neue Messung kann schon einen weiteren Prompt enthalten. Bei fehlenden Werten entfällt der Vergleich. Die Karte nennt auch den letzten Checkpoint, wenn die laufende Bewertung oder eine passende Messdatei dessen Zeitpunkt liefert.
 
 Für die **gesamte Profilauswertung** bei geschlossener Testkopie die folgenden Befehle ausführen. Der Bericht kann Sitzungsdaten und Projektnamen aus dem Testprofil enthalten. Ein bereits registriertes Dashboard braucht keine erneute Registrierung.
 
@@ -187,7 +189,7 @@ python3 -I -B "$adapter/handoff.py" --home "$lab/profile/.codex" "$thread"
 
 Unter **Details → Übergabe prüfen** innerhalb von zehn Minuten `$lab/profile/handoff-$thread.json` wählen. Den Inhalt und das Zielprojekt selbst prüfen. Das Kopieren ist optional und schreibt in die Systemzwischenablage. [HANDOFF.md](desktop/token-optimizer-chatgpt-desktop/HANDOFF.md) erklärt die Grenzen. Erst das Absenden einer Eingabe mit dem Text verbraucht dafür zusätzliche Modell-Tokens.
 
-**Hooks bleiben aus**, bis die reguläre Prüfung und Einrichtung im Testprofil erfolgt. In `$lab/image/hooks.review.json` liegt die Vorschau für PreCompact und PostCompact. [COMPACTION.md](desktop/token-optimizer-chatgpt-desktop/COMPACTION.md) beschreibt die getrennte, potenziell Token verbrauchende Option zur Wiederherstellung. Eine Kompaktierung wird ausschließlich im Host angestoßen.
+**Hooks bleiben aus**, bis die reguläre Prüfung und Einrichtung im Testprofil erfolgt. In `$lab/image/hooks.review.json` liegt die Vorschau für PreCompact und PostCompact. [COMPACTION.md](desktop/token-optimizer-chatgpt-desktop/COMPACTION.md) beschreibt die optionalen Zwischenstände mit `--with-progressive`, die Einschränkung auf einzeln gewählte Chats mit `--only-selected` und die getrennte, potenziell Token verbrauchende Option zur Wiederherstellung. Das Aktualisieren des Adapters aktiviert keine dieser Funktionen. Eine Kompaktierung wird ausschließlich im Host angestoßen.
 
 ## Reparatur, Rollback und Deinstallation
 

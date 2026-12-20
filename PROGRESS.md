@@ -89,3 +89,9 @@ Der [Testbericht](TEST_REPORT.md) dokumentiert den Offline-Wechsel, den angemeld
 Die Testkopie kann mit `--watch-selected` eine ausdrückliche Auswahl von bis zu vier Testthreads getrennt bewerten. Der Modus prüft die lokale Zuordnung für jede ID. Der Verlust einer Quelle verwirft nur deren Messung. Die automatische Bewertung ergänzt Sitzungszeit, Tools, Kompaktierungen und Checkpoint-Metadaten. Die Einzelbindung mit `--watch-quality` bleibt auf genau einen Testchat beschränkt. Keine weiteren echten Verläufe ausgewertet.
 
 Der Desktop-Test mit leerem Profil hat die Anzeige und den Wechsel einschließlich eines nicht ausgewählten dritten Threads geprüft. Die [Grenzen](KNOWN_LIMITATIONS.md) bei Cache-Ablauf und Einsparungen bestehen nach Prüfung der Schemata und der Schätzfunktion im Fork fort. Der nächste Entwicklungsschritt ist die optionale Sicherung vor und zwischen Kompaktierungen.
+
+## Beginn Phase 3 · Zwischenstände und Kompaktierungsvergleich
+
+Phase 2 ist in `beebd6b4` gesichert. Die Testkopie enthält nun die [Kontextkarte](INSTALL_CHATGPT_DESKTOP.md) mit den beiden beobachteten Belegungen und den [optionalen Checkpoint-Hook](desktop/token-optimizer-chatgpt-desktop/COMPACTION.md). Der Kompaktierungsbericht kennzeichnet gemeldete und aus der Ersatzhistorie geschätzte Kontextgrößen getrennt. Der Adapter kann die ausgewählten Threads für alle vier Hook-Arten bereits beim Export einschränken.
+
+Beide Codex-Versionen erkannten die Konfiguration. Die synthetischen Abläufe und der native Offline-Test waren erfolgreich. Der [Testbericht](TEST_REPORT.md) enthält die Ergebnisse. Die angemeldete Testkopie ist wieder offen, mit Wochenstand und erneut bestätigter Note im freigegebenen Einzelchat. Die Mehrfachauswahl und die Checkpoint-Hooks sind dort aus. Für den nächsten Schritt gelten die [verbleibenden Abnahmetests](ROADMAP.md). Eine Freigabe zur laufenden Bewertung gestattet keine Speicherung von Arbeitsinhalten als Checkpoints.

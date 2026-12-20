@@ -20,6 +20,11 @@
 * Der Dashboard-Bericht ist ein profilweiter Stand. Ein einzeln verbundener Bericht kann bei Änderungen erneut eingelesen werden. Die Auswahl der Ansicht bleibt dabei erhalten. Schreibende Daemon-Aktionen, automatische Neubildung und spätere Transkriptabfragen sind deaktiviert. Lokale Berichte und Übergaben können weiterhin private Inhalte enthalten. Vor einer Übernahme prüfen. Kopieren kann den Zwischenablageverlauf des Systems erreichen.
 * Die Hooks sind als zu prüfende Konfiguration exportiert. Die automatischen Prüfläufe erteilten kein Vertrauen und starteten keine Modellanfrage. Die Kontextkarte kann `/compact` kopieren. Das direkte Anstoßen einer Kompaktierung im laufenden Desktop, eine automatische Kontextübergabe in ein neues Gespräch sowie dynamisches Modellrouting sind offen. Die [Funktionsmatrix](FEATURE_PARITY.md) enthält weitere Unterschiede zur Claude-Mod, insbesondere bei der Ersetzung von Tool-Ausgaben.
 
+## Beginn Phase 3
+
+* Der Vergleich in **Kontext** benötigt eine im selben Fenster beobachtete Kompaktierung und zwei gültige Messungen. Der erste neue Aufruf kann zusätzliche Eingaben enthalten. Bei einem Neustart fehlt die frühere Beobachtung. Die Grafik liefert keinen Nachweis vermiedener Kosten.
+* Die optionalen [Zwischenstände](desktop/token-optimizer-chatgpt-desktop/COMPACTION.md) schreiben lokal Arbeitsinhalte. Der Filter für ausgewählte Threads wird beim Export separat festgelegt. Die Tests haben die Registrierung und synthetische Ereignisse geprüft. Kein Hook wurde im angemeldeten Testprofil aktiviert. Die tatsächliche Zustellung und der Schreibzeitpunkt im Desktop sind offen. Die Wiederherstellung nach Kompaktierung erfordert eine eigene Aktivierung und kann Eingabetoken verbrauchen.
+
 ## Betrieb
 
 * Ausgelegt auf CachyOS x86_64 mit `chatgpt-desktop 26.1215.40051-1`. Bei einem anderen Build abbrechen. Das Testverfahren verändert keine Integritätsmechanismen. Für eine andere Owl-Version wird keine Verträglichkeit angenommen.

@@ -210,7 +210,7 @@ def update_renderer(root, previous, *, measurements=False):
     extra = renderer.assets()
     replacements = {}
     if measurements:
-        for name in ("metrics.py", "publish.py"):
+        for name in ("metrics.py", "publish.py", "compact_hooks.py"):
             path = ADAPTER / name
             source = HERE / name
             digest = sha(source)

@@ -234,6 +234,46 @@ test('Duplicate tool and compaction notifications, recovery on next token update
   assert.equal(sessions.snapshot(A).contextPercent, 10)
 })
 
+test('A compaction compares the next new host observation only, never counts it as saved usage', () => {
+  const sessions = new Sessions()
+  const read = () => sessions.snapshot(A)
+  const compact = (id,turnId) => sessions.receive(message('thread/compacted',{threadId:id,turnId}),owner,now+1)
+  sessions.receive(tokens(A,4500),owner,now)
+  assert.ok(compact(A,'compact-one'))
+  sessions.receive(tokens(A,4500),owner,now+2)
+  assert.equal(read().contextComparison,undefined)
+  sessions.receive(tokens(B,1100,22000),owner,now+3)
+  assert.equal(read().contextComparison,undefined)
+  sessions.receive(tokens(A,1200,11000),owner,now+4)
+  const change = {before:4500,after:1200,window:5000,at:now+1}
+  assert.deepEqual(read().contextComparison,change)
+  assert.equal(read().measuredSavings,undefined)
+  assert.equal(sessions.snapshot(B).contextComparison,undefined)
+  sessions.receive(tokens(A,2300,14000),owner,now+5)
+  assert.deepEqual(read().contextComparison,change)
+  assert.equal(sessions.snapshot(A,null,{observedAtMs:now+6,contextTokens:null}).contextComparison,undefined)
+  sessions.receive(message('thread/compacted',{threadId:A,turnId:'compact-two'}),owner,now+7)
+  assert.equal(read().contextComparison,undefined)
+  sessions.receive(tokens(A,2400,16000),owner,now+8)
+  assert.equal(read().contextComparison.after,2400)
+  sessions.receive(message('account/updated',{}),owner,now+9)
+  assert.equal(read().contextComparison,undefined)
+})
+
+test('An unknown baseline, a changed window or a counter reset cannot produce a comparison', () => {
+  for (const fault of ['missing','window','reset','invalid']) {
+    const sessions = new Sessions()
+    if (fault !== 'missing') sessions.receive(tokens(A),owner,now)
+    sessions.receive(message('thread/compacted',{threadId:A,turnId:'compact'}),owner,now+1)
+    const next = tokens(A,600,fault === 'reset' ? 1000 : 11000)
+    if (fault === 'window') next.data.params.tokenUsage.modelContextWindow = 9000
+    if (fault === 'invalid') next.data.params.tokenUsage.last.totalTokens = null
+    sessions.receive(next,owner,now+2)
+    sessions.receive(tokens(A,800,12500),owner,now+3)
+    assert.equal(sessions.snapshot(A).contextComparison,undefined)
+  }
+})
+
 test('Only Codex quota windows, explicit lengths, overage, expiry and account reset', () => {
   const sessions = new Sessions()
   sessions.receive(tokens(A), owner, now)

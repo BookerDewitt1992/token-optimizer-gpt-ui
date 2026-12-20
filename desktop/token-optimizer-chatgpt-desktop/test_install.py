@@ -280,7 +280,7 @@ class RendererUpdate(unittest.TestCase):
         self.backend.write_text("# synthetic")
         lab.output(self.image / lab.PLUGIN / lab.CODEX_MANIFEST, {"name":lab.NAME,"version":lab.engine_version()})
         (self.image / lab.ADAPTER).mkdir(parents=True)
-        for name in ("metrics.py","publish.py"):
+        for name in ("metrics.py","publish.py","compact_hooks.py"):
             (self.image / lab.ADAPTER / name).write_text("# previous")
         self.web = self.image / "app" / lab.WEB
         self.web.parent.mkdir(parents=True)
@@ -331,12 +331,12 @@ class RendererUpdate(unittest.TestCase):
         renderer_inode = self.web.stat().st_ino
         lab.change(self.root, "update-adapter")
         self.assertEqual(self.web.stat().st_ino, renderer_inode)
-        for name in ("metrics.py","publish.py"):
+        for name in ("metrics.py","publish.py","compact_hooks.py"):
             self.assertEqual((adapter / name).read_bytes(), (lab.HERE / name).read_bytes())
         after = lab.inventory(self.root)
         self.assertEqual({name for name in after if after[name] != before[name]},
                          {"image/manifest.json", *(str(Path("image") / lab.ADAPTER / name)
-                           for name in ("metrics.py","publish.py"))})
+                           for name in ("metrics.py","publish.py","compact_hooks.py"))})
         self.assertIn("bereits aktuell", lab.change(self.root, "update-adapter"))
 
     def test_stale_engine_rejects_partial_updates_and_diagnosis(self):
