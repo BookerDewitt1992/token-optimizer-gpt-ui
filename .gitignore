@@ -57,3 +57,13 @@ tr-probe-out/
 
 # Local scratch folders from test and review runs
 .scratch*/
+
+# Private GPT UI test installations, local measurements and host resources
+desktop/token-optimizer-chatgpt-desktop/.local/
+*.asar
+*.asar.unpacked/
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+rollout-*.jsonl
