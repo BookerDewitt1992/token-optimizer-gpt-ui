@@ -51,12 +51,16 @@ Für den angemeldeten Test ist eine **bewusste Freigabe des normalen Netzwerkver
 Für den manuellen Test gibt `--ui-status` nur vorgegebene Start- und Anzeigemeldungen aus. Der Starter filtert die Ausgabe im Speicher und legt dafür keine Protokolldatei an. Mit Freigabe für den angemeldeten Test lautet der Befehl
 
 ```fish
-python3 -I -B "$adapter/smoke.py" --wayland --online --ui-status --root "$lab"
+python3 -I -B "$adapter/smoke.py" --wayland --online --read-limits --ui-status --root "$lab"
 ```
 
-In Codex unter „New chat“ erscheint die Leiste über „This computer“ und „Choose project“. Die Meldung `home in viewport` bestätigt die Lage des Elements im Fenster. Unter „Details“ steht „Neuer Codex-Chat“. Ohne aktiven Thread bleiben Messwerte als „–“ gekennzeichnet. Die Anzeige und der Dashboard-Dialog lassen sich ohne Versand einer Nachricht prüfen.
+Mit `--read-limits` ruft der Starter vor dem Öffnen einmal die Codex-Kontingente des angemeldeten Testprofils ab. Der Abruf benötigt Netzwerkzugriff und löst keine Modellanfrage aus. Ohne diese Option wartet die Leiste auf Daten aus dem Fenster oder einer Messdatei. Das Wochenlimit kann dann erst nach einer Antwort sichtbar werden. Wenn das Konto nur ein Wochenfenster meldet, entfällt die 5-Stunden-Anzeige.
 
-## Nur die Oberfläche aktualisieren
+Für den Startwert entsteht eine zusätzliche private, kurzlebige Kopie im Testverzeichnis. Sie benötigt rund 2 GiB Platz und wird beim regulären Beenden des Starters aufgeräumt. Die Startwerte sind auf numerische Anteils- und Zeitangaben begrenzt. Ein fehlgeschlagener Abruf blockiert die Vorschau nicht. Bei normalen Online-Starts ohne `--read-limits` entfällt dieser zusätzliche Prozess.
+
+In Codex unter „New chat“ erscheint die Leiste über „This computer“ und „Choose project“. Die Meldung `home in viewport` bestätigt die Lage des Elements im Fenster. `weekly gauge ready` bedeutet, dass der Adapter einen gültigen Wochenstand an die Anzeige übergeben hat. Ohne aktiven Thread bleiben dessen individuelle Messwerte unbekannt.
+
+## Oberfläche und Messadapter aktualisieren
 
 Bei geschlossener Vorschau und unverändertem Hostpaket kann das installierte Testabbild seine Dashboard-Registrierung behalten. Der folgende Befehl prüft die vorhandene Vorschau samt Originalbackup und erneuert bei Bedarf nur das Rendererarchiv und dessen Eintrag in der Prüfsummenliste.
 
@@ -66,22 +70,41 @@ python3 -I -B "$adapter/install.py" update-renderer --root "$lab"
 
 Die Aktion erhält Testprofil, Berichte, Hooks und Backend. Sie bricht bei laufender Vorschau, abweichender Version oder beschädigtem Abbild ab. Ein zweiter Lauf mit demselben Build ändert keine Datei.
 
+Für den Wechsel von Phase 1 auf Phase 2 zusätzlich die beiden Messskripte im Abbild aktualisieren. Dafür genügt der folgende Befehl, der auch die Oberfläche prüft und bei Bedarf erneuert. Er erhält die Dashboard-Registrierung.
+
+```fish
+python3 -I -B "$adapter/install.py" update-adapter --root "$lab"
+```
+
 ## Dashboard
 
-Bei geschlossener Testkopie ausführen. Die folgenden Befehle ändern ausschließlich das Testprofil. Ein schon angemeldetes Dashboard muss nicht erneut registriert werden.
+In einem lokalen Codex-Thread öffnet **Dashboard → Dieser Chat** die laufende Auswertung direkt. Sie benötigt keine Datei. Nur die vom Host beobachteten Werte und gegebenenfalls die ausdrücklich verbundene Messdatei dieses Chats fließen ein. Der Quellhinweis unterscheidet den Live-Stand, gespeicherte Zähler und eine Messdatei.
+
+Für die **gesamte Profilauswertung** bei geschlossener Testkopie die folgenden Befehle ausführen. Der Bericht kann Sitzungsdaten und Projektnamen aus dem Testprofil enthalten. Ein bereits registriertes Dashboard braucht keine erneute Registrierung.
 
 ```fish
 python3 -I -B "$adapter/install.py" report --root "$lab"
 python3 -I -B "$adapter/install.py" dashboard-on --root "$lab"
 ```
 
-* **Leiste**. Unter Dashboard die erzeugte Datei `$lab/profile/dashboard.json` auswählen. Die Datei enthält die Daten des gesamten Testprofils. Der Originalbericht unter `profile/.codex/_backups/token-optimizer/dashboard.html` dient als Datenquelle. Er muss weder separat geöffnet noch über HTTP bereitgestellt werden.
+* **Leiste**. Unter **Dashboard → Profilbericht** die erzeugte Datei `$lab/profile/dashboard.json` auswählen. Ohne lokalen Thread öffnet sich die Profilauswahl direkt. Der Originalbericht unter `profile/.codex/_backups/token-optimizer/dashboard.html` dient als Datenquelle.
 * **Menü**. Die gebündelte CLI registriert den lokalen Marktplatz und das Plugin im separaten Profil. Falls im Konto unterstützt, kann **Token Optimizer** in der Seitenleiste oder im Gespräch geöffnet werden. Erst **Lokalen Bericht anzeigen** fordert den Inhalt an. Die App entscheidet über die regulären Berechtigungen.
 * **Aktualisierung**. Zum Aktualisieren der Profilauswertung erneut `report` ausführen und die Ansicht neu öffnen. Die Leiste empfängt die unterstützten Live-Ereignisse unabhängig davon. Die [Dashboard-Dokumentation](desktop/token-optimizer-chatgpt-desktop/DASHBOARD.md) erklärt die Unterschiede.
 
 ## Messdaten und Übergaben
 
-Die zusätzliche Datei ist optional. Nur die bestätigte UUID eines lokalen Testthreads einsetzen. Die Messung liest keine fremde Sitzung als Ersatz und sendet nichts an ein Modell.
+Unter **Details → Tokenstände merken** lässt sich die lokale Speicherung für bis zu 32 Threads einschalten. Die Einstellung ist anfangs aus. Gespeichert werden UUID, Zeitpunkt und numerische Live-Zähler. Stände ab 24 Stunden werden beim nächsten Zugriff verworfen. Abschalten löscht die gespeicherten Stände. Bei einem gemeldeten Kontowechsel leert der Adapter den Verlauf.
+
+Die zusätzliche Messdatei ist optional. Nur die bestätigte UUID eines lokalen Testthreads einsetzen. Die Messung liest keine fremde Sitzung als Ersatz und sendet nichts an ein Modell. Für eine einmalige Auswertung einschließlich der lokalen Qualitätsheuristik im separaten Profil gilt
+
+```fish
+set thread THREAD-UUID
+env HOME="$lab/profile" CODEX_HOME="$lab/profile/.codex" python3 -I -B "$adapter/publish.py" --once --quality "$thread"
+```
+
+In **Details → Messdatei verbinden** die Datei `$lab/profile/Tokenstand.json` wählen. Der Export bleibt privat im Testprofil erhalten. Eine vorhandene Datei wird nicht überschrieben. Vor dem nächsten einmaligen Export die eigene Datei umbenennen oder entfernen. Die ID in der Datei muss zum geöffneten Thread passen. „≈“ markiert eine Bewertung mit unkalibrierter Vergleichskurve.
+
+Für laufende Aktualisierungen im eigenen Unterverzeichnis entfällt `--once`. Den Schalter `--quality` nur für die zusätzliche Auswertung des ausgewählten Verlaufs angeben.
 
 ```fish
 set thread THREAD-UUID
@@ -100,7 +123,7 @@ Unter **Details → Übergabe prüfen** innerhalb von zehn Minuten `$lab/profile
 
 ## Reparatur, Rollback und Deinstallation
 
-Die Vorschau schließen. Falls eigene Hooks manuell aktiviert wurden, die Einträge im Testprofil vor dem Entfernen deaktivieren. Sofern das Dashboard registriert ist, zuerst `dashboard-off` ausführen. Der Installer verweigert einen Austausch bei aktiver Registrierung. Die nächsten Befehle sind Einzelaktionen.
+Die Vorschau schließen. Falls eigene Hooks manuell aktiviert wurden, die Einträge im Testprofil vor dem Entfernen deaktivieren. Für Reparatur, Rollback und Deinstallation bei aktiver Registrierung zuerst `dashboard-off` ausführen. Die nächsten Befehle sind Einzelaktionen.
 
 ```fish
 python3 -I -B "$adapter/install.py" dashboard-off --root "$lab"

@@ -1,6 +1,13 @@
 # Testbericht vom 20.12.2026
 
-**Phase 1 bestanden.** In der angemeldeten Linux-Testkopie erschien die Leiste über dem Eingabebereich der Codex-Startansicht und eines lokalen Threads. Der Nutzer bestätigte Live-Werte sowie den Wechsel in einen leeren Chat und zurück. Die vollständige Dashboard-Prüfung mit allen elf Ansichten erfolgte separat in Owl mit synthetischen Daten.
+**Stand nach Phase 2.** In der angemeldeten Linux-Testkopie erschienen die Leiste, das Live-Dashboard und das Wochenlimit beim Start. Der Nutzer bestätigte den Wechsel zwischen bestehendem und leerem Chat. Der vollständige Profilbericht mit allen elf Ansichten wurde separat in Owl mit synthetischen Daten geprüft.
+
+## Phase 2 im angemeldeten Testprofil
+
+* Nach ausdrücklicher Freigabe wurde genau ein lokaler Testthread ausgewertet. Kontext und Wochenverbrauch stimmten mit der zuvor sichtbaren gerundeten Anzeige überein. Das 300-Minuten-Fenster fehlte wie vom Nutzer beschrieben. Der private Export enthielt die Kennzeichnung der unkalibrierten Astra-Schätzung. Der Export wurde lokal auf Inhalt und Dateirechte geprüft.
+* Nach dem Neustart zeigte „Dieser Chat“ im dunklen Design die aktuellen Tokenwerte, die Aufteilung in neue und wiederverwendete Eingabe sowie Ausgabe, die Reasoning-Teilmenge und den Kontext. Der Wochenstand fehlte in der rein passiven Version bis zur nächsten Antwort. Der zusätzliche Empfänger für `mcp-response` allein löste dies im getesteten Desktop nicht.
+* Die separate Abfrage `account/rateLimits/read` lieferte das Wochenfenster. Der anschließende Start über `--wayland --online --read-limits --ui-status` meldete den Empfang des Kontingents, die gefüllte Wochenanzeige und den sichtbaren Thread. Der Nutzer bestätigte die Prozentanzeige vor der ersten Nachricht. Die Erweiterung löste keine Modellanfrage aus.
+* Der manuelle Import des privaten Qualitätswertes sowie zwei parallele, aktive Desktop-Threads sind nicht bestätigt. Die automatisierten Tests verwendeten dafür isolierte Daten.
 
 ## Manueller Test unter Wayland
 
@@ -24,16 +31,20 @@ Die Zahlen zählen verschiedene Testfälle. Wiederholungen mit der zweiten Runti
 | Bestehende Codex- und Paketsuite | 435 bestanden, 7 übersprungen | Pfade mit Leerzeichen, Archive, Plugin, Codex-Installation, Kontinuität. Die übersprungenen Tests benötigen Windows-Befehle bzw. PowerShell. |
 | Ergänzende bestehende Python-Suite | 745 bestanden, 2 Untertests bestanden | Qualität, Einsparungen, Checkpoints, SQLite, Ausgabekompression, Dashboard und Statusleistenlogik |
 | Claude-Desktop-Referenz | 17 Testdateien bestanden | Reine Module mit `npm test`. Keine laufende Claude-Mod. |
-| `test_metrics.py` | 15 bestanden | Explizite ID, parallele Verläufe, fehlende und manipulierte Dateien, SQLite-Zuordnung, Kompaktierung, Änderungssignale, private Exporte |
-| `test_events.mjs` | 8 bestanden | Filter, Kontowechsel, Teilstände, Limits, Ablauf, Duplikate, Python-JSON im Renderer |
+| `test_metrics.py` | 23 bestanden | Explizite ID, parallele Verläufe, fehlende und manipulierte Dateien, SQLite-Zuordnung, Kompaktierung, Änderungssignale, Reasoning, Qualitätsheuristik, private Exporte |
+| `test_events.mjs` | 14 bestanden | Filter, Kontowechsel, Teilstände, Startkontingente, Wochenfenster, Ablauf, Cache, Qualitätskennzeichnung, Duplikate, Python-JSON im Renderer |
+| `test_history.mjs` | 8 bestanden | Opt-in, getrennte Threads, Wiederaufnahme, Ablauf nach 24 Stunden, Kompaktierung, Manipulation, Speicherfehler, Abschalten |
+| `test_quota.py` | 7 bestanden | Lokale synthetische Protokollpartner, Limitwahl, Antwort-ID, Fehler, Zeitlimit, Prozessende und Begrenzung der Rückgabefelder |
 | `test_compact_hooks.py` | 8 bestanden je Runtime | Synthetischer Kompaktierungszyklus, Wiederherstellung und echte Abfrage von `hooks/list`. Alle drei optionalen Hooks blieben `untrusted`. |
 | `test_handoff.py` | 6 bestanden | Eindeutige Quelle, Fehlerfälle, Maskierung, Länge und Dateirechte |
 | `test_dashboard.py` | 8 bestanden | Originalgenerator im Testprofil, JSON-Erkennung, CSP, MCP-Protokoll und Bereitstellung auf Klick |
-| `test_install.py` | 12 bestanden | Paket, Prüfsummen, Fremdverzeichnis, Links, Sperre, Renderer-Austausch, Fehlerbehandlung, gefilterte Startdiagnose und vollständiger Lebenszyklus an echter Paketkopie |
+| `test_install.py` | 15 bestanden | Paket, Prüfsummen, Fremdverzeichnis, Links, Sperre, Renderer- und Messadapter-Austausch, Startmetadaten, Netzwerkoption, Fehlerbehandlung, gefilterte Diagnose und vollständiger Lebenszyklus an echter Paketkopie |
 
-Damit bestanden 1.180 ausgewählte bestehende Python-Tests sowie 57 neue Python- und Node-Testfälle. Hinzu kommen die gesondert erfassten UI-Läufe. Der erste Lauf der Codex-Suite entdeckte genau einen Pfadfehler im Test selbst. Der Aufruf wird jetzt durch `shlex.split` zerlegt. Testauswahl und Referenzpfade stehen in der [Funktionsmatrix](FEATURE_PARITY.md).
+Damit bestanden 1.180 ausgewählte bestehende Python-Tests aus der Bestandsaufnahme sowie 89 neue Python- und Node-Testfälle. Hinzu kommen die gesondert erfassten UI-Läufe. Der erste Lauf der Codex-Suite entdeckte genau einen Pfadfehler im Test selbst. Der Aufruf wird jetzt durch `shlex.split` zerlegt. Testauswahl und Referenzpfade stehen in der [Funktionsmatrix](FEATURE_PARITY.md).
 
 ## UI und Host
+
+In Phase 2 prüfte Firefox zwei Fenster im selben leeren Profil, getrennte Thread-Zähler, Wiederaufnahme nach Neuladen und Abschalten der Speicherung. Simulierte Datei-Handles lieferten einen neuen Stand nach Austausch, einen Zugriffsverlust und ein verspätetes Ergebnis nach dem Threadwechsel. Die Leiste verwarf die veralteten Werte. Der native Test in Owl prüfte zusätzlich die Übergabe eines synthetischen Wochenwerts beim Start, die laufende Chatansicht, den Wechsel zum Profilbericht und das Einlesen der markierten Qualitätsbewertung. Ein erneuter Lauf zeigte ein Zeitproblem beim Schließen. Die Bereinigung erfolgt jetzt synchron beim Klick. Der abschließende Test bestand.
 
 | Prüfung | Beobachtung |
 |---|---|
@@ -59,9 +70,10 @@ Im lokalen Git-Checkout mit dem geprüften Paket ausführen. Für die vollständ
 cd desktop/token-optimizer-chatgpt-desktop
 set active "$HOME/.local/npm/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"
 python3 -I -B test_metrics.py
+python3 -I -B test_quota.py
 python3 -I -B test_handoff.py
 python3 -I -B test_dashboard.py
-node --test --test-isolation=none test_events.mjs
+node --test --test-isolation=none test_events.mjs test_history.mjs
 for binary in /usr/lib/chatgpt/resources/codex "$active"
     env GPT_UI_TEST_APP_SERVER="$binary" python3 -I -B test_compact_hooks.py
 end

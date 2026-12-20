@@ -6,7 +6,7 @@
 
 | Quelle | Verarbeitung | Anzeige |
 |---|---|---|
-| Lokale App-Server-Benachrichtigungen im Fenster | `events.mjs` filtert Herkunft, Fenster, Ports, Host und Methode und übernimmt nur definierte Messfelder. | Statusleiste des zugehörigen Threads. Kontingente gelten für das Konto. |
+| Lokale App-Server-Ereignisse im Fenster | `events.mjs` filtert Herkunft, Fenster, Ports, Host und Meldungstyp. Die Antwort auf die Limitabfrage wird zusätzlich zur Aktualisierung verarbeitet. | Statusleiste und Chatansicht des Dashboards. Kontingente gelten für das Konto. |
 | Explizite Thread-UUID im Testprofil | `metrics.py` liest den passenden Rollout, optionale SQLite-Zuordnung und vorhandene Optimizer-Dateien. `publish.py` hält einen privaten Export aktuell. | Die Leiste kann eine bewusst ausgewählte Messdatei einlesen. |
 | Bericht der Codex-Engine | `install.py report` nutzt `measure.py` im Testprofil. `dashboard.py` extrahiert die JSON-Daten und prüft das Format. | Dashboard über die Leiste per Dateiauswahl oder über das MCP-Plugin per UI-Anforderung. |
 | Kompaktierung durch den Host | Optionale Hooks in `compact_hooks.py` prüfen Quelle, Sitzung und Turn. | Ein lokaler Checkpoint und ein Vorher-Nachher-Protokoll. Wiederherstellung ist gesondert aktivierbar. |
@@ -22,7 +22,11 @@ Die Anwendung behält die Kontrolle über Texteingabe und Versand. Details, Komp
 
 Die Messung hält bis zu 32 Threads im Renderer und bis zu 16 Parserstände im Python-Prozess. Die beiden Wege haben keinen gemeinsamen Schreibzugriff. Hostereignisse dienen nur der Anzeige. Die Leiste verwendet keinen Zugriff auf die interne Electron-Bridge, authentifiziert sich nirgends und setzt keine Berechtigungen. Die manuell ausgewählte Messdatei ergänzt nur denselben Thread. Einzelheiten zur zeitlichen Zuordnung stehen in [METRICS.md](desktop/token-optimizer-chatgpt-desktop/METRICS.md).
 
+Optional speichert [history.mjs](desktop/token-optimizer-chatgpt-desktop/history.mjs) den letzten numerischen Tokenstand pro Thread für bis zu 24 Stunden im Testprofil. Jedes Fenster reagiert auf Änderungen des lokalen Speichers. Übernommene Werte erhalten einen sichtbaren Herkunftshinweis. Kontingente, Dateiinhalte und Bewertungen bleiben außerhalb des Verlaufs. Die Einwilligung in die lokale Speicherung ist unabhängig von der optionalen Qualitätsberechnung in Python.
+
 ## Dashboard
+
+[live.mjs](desktop/token-optimizer-chatgpt-desktop/live.mjs) zeigt in „Dieser Chat“ dieselben Messwerte wie die Leiste. Die Datenaufbereitung berechnet die neue Eingabe als Differenz aus Eingabe und Cache-Treffern und prüft vor der grafischen Aufteilung die Summen. Erst „Profilbericht“ lädt die Oberfläche für den übergreifenden Bericht. Schließen und Threadwechsel entfernen beide Ansichten aus dem Dokument.
 
 Die [offiziellen Plugin-Erweiterungen](https://developers.openai.com/plugins/build/extensions) bieten einen globalen Einstieg und einen Tab im Gespräch. Der Installer erzeugt die Manifeste eines lokalen Marktplatzes. Die app-spezifischen Werkzeuge kommunizieren über stdio. Der Bericht gelangt bei explizitem Abruf in die UI-Metadaten. Es gibt keinen Tool-Rückgabewert mit Berichtstext für das Modell.
 
@@ -35,3 +39,5 @@ Der [Installer](desktop/token-optimizer-chatgpt-desktop/install.py) prüft Paket
 Das Testverzeichnis trennt `image/` von `profile/`. Im ersten liegen Originalbackup des Renderers, App-Kopie, Marktplatz, Prüfmanifest und Hook-Vorschau. Das zweite gehört dem Nutzer und überlebt Reparatur, Rollback und Deinstallation. Eine Dateisperre trennt laufende Tests von Änderungen am Paket. Für neue Abbilder wird ein Zwischenverzeichnis verwendet. Der Installer erkennt fremde Dateien, übernimmt keine Benutzerkonfiguration und lädt keine automatischen Upgrades. Bei einem Host-Update ist eine neue Prüfung erforderlich.
 
 [smoke.py](desktop/token-optimizer-chatgpt-desktop/smoke.py) startet die App mit Bubblewrap. Die automatische Prüfung ist netzlos. Der Prozess sieht weder das normale Benutzerprofil noch den laufenden App-Prozessraum. Das Profil des Tests ohne Fenster ist flüchtig. Die Wayland-Vorschau hat Zugriff auf den eigenen Display-Socket und das separate Lab-Profil. Der Anwendungsverkehr bei einem manuell gewählten Online-Start unterliegt dem Verhalten der Desktop-App.
+
+Der optionale Startabruf der Kontingente läuft im selben isolierten Profil mit der geprüften Codex-Runtime. Der Launcher übergibt zwei begrenzte numerische Datensätze über ein HTML-Metadatenfeld einer temporären, geprüften Kopie. Die Prüfsummen werden mit dem regulären Renderer-Build neu gebildet und geprüft. Konto-IDs, Anmeldedaten, Antworttexte und ungekürzte Protokollantworten gelangen nicht in diese Kopie. Der dauerhafte Renderer bleibt frei von Kontingentdaten. Die Zeitzone für die Reset-Anzeige stammt aus der schreibgeschützt verfügbaren Systemdatei `/etc/localtime`.

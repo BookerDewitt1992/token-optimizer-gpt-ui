@@ -142,7 +142,25 @@ def assets():
     return {BAND: script}
 
 
-def build(source, destination, extra):
+def quota_meta(limits):
+    """Only numeric window data is allowed into a disposable preview."""
+    if not limits:
+        return b""
+    values = []
+    for key in ("fiveHour", "week"):
+        item = limits.get(key)
+        if item is None:
+            values.append(None)
+            continue
+        fields = [item["percentUsed"], item["resetsAtMs"], item["observedAtMs"]]
+        if any(n is not None and (type(n) not in (int, float) or not 0 <= n < 2**53) for n in fields):
+            raise ValueError("Ungültige Kontingentdaten")
+        values.append(fields)
+    encoded = json.dumps(values, separators=(",", ":"), allow_nan=False).encode("ascii")
+    return b'<meta name="token-optimizer-limits" content="' + encoded + b'">'
+
+
+def build(source, destination, extra, *, limits=None):
     """Repackage only an already pinned renderer in a new, empty file.
 
     Keep the app host, original CSP, executable and all security settings intact.
@@ -155,7 +173,7 @@ def build(source, destination, extra):
         index = read_entry(inp, base, table[INDEX])
         if index.count(b"</head>") != 1 or TAG in index:
             raise ValueError("Unerwarteter Renderer-Einstieg")
-        additions = {INDEX:index.replace(b"</head>", TAG + b"</head>"), **extra}
+        additions = {INDEX:index.replace(b"</head>", quota_meta(limits) + TAG + b"</head>"), **extra}
         container = header["files"]["webview"]["files"]["assets"]["files"]
         if "token-optimizer" in container:
             raise ValueError("Ressourcen bereits vorhanden")

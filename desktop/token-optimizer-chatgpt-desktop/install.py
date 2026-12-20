@@ -173,7 +173,7 @@ def replace_image(root, staged):
         raise
 
 
-def update_renderer(root, previous):
+def update_renderer(root, previous, *, measurements=False):
     """Refresh a verified preview under the same exclusive lock as rollback."""
     if not previous or previous["mode"] != "preview" or previous["release"] != RELEASE:
         raise ValueError("Aktive Testkopie der geprüften Version erforderlich")
@@ -189,6 +189,14 @@ def update_renderer(root, previous):
             raise ValueError("Ungeprüfte Anwendung oder abweichendes Originalbackup")
 
     extra = renderer.assets()
+    replacements = {}
+    if measurements:
+        for name in ("metrics.py", "publish.py"):
+            path = ADAPTER / name
+            source = HERE / name
+            digest = sha(source)
+            if digest != previous["files"][str(path)][0]:
+                replacements[path] = (source, digest)
     renderer.verify(web)
     with web.open("rb") as stream:
         header, offset = renderer.read_header(stream)
@@ -196,28 +204,38 @@ def update_renderer(root, previous):
         index = renderer.read_entry(stream, offset, files[renderer.INDEX])
         if index.count(renderer.TAG) != 1 or renderer.BAND not in files:
             raise ValueError("Unbekannter Vorschau-Renderer")
-        if all(renderer.read_entry(stream, offset, files[key]) == value for key, value in extra.items()):
-            return "Renderer bereits aktuell."
+        same = all(renderer.read_entry(stream, offset, files[key]) == value for key, value in extra.items())
+        if same and not replacements:
+            return "Testadapter bereits aktuell." if measurements else "Renderer bereits aktuell."
 
     with tempfile.TemporaryDirectory(dir=root) as work:
         base = Path(work) / "next"
-        # Never write through a hard link to either mutable file. Retain the
-        # existing plugin, hooks, application and backup byte-for-byte.
-        omit = {image: ["manifest.json"], web.parent: [web.name]}
+        # Never write through a hard link. Omit only the explicit replacements.
+        omit = {image: ["manifest.json"]}
+        if not same:
+            omit[web.parent] = [web.name]
+        for path in replacements:
+            omit.setdefault(image / path.parent, []).append(path.name)
         shutil.copytree(image, base, copy_function=os.link,
                         ignore=lambda folder, names: omit.get(Path(folder), []))
         new_web = base / "app" / WEB
-        renderer.build(backup, new_web, extra)
-        new_web.chmod(stat.S_IMODE(web.stat().st_mode))
-        renderer.verify(new_web, extra)
-        updated = inventory(base)
         expected = dict(previous["files"])
-        expected["app/" + WEB] = updated["app/" + WEB]
+        if not same:
+            renderer.build(backup, new_web, extra)
+            new_web.chmod(stat.S_IMODE(web.stat().st_mode))
+            renderer.verify(new_web, extra)
+            expected["app/" + WEB] = [sha(new_web), previous["files"]["app/" + WEB][1]]
+        for path, (source, digest) in replacements.items():
+            mode = previous["files"][str(path)][1]
+            shutil.copyfile(source, base / path)
+            (base / path).chmod(mode)
+            expected[str(path)] = [digest, mode]
+        updated = inventory(base)
         if updated != expected:
             raise ValueError("Testabbild während des Updates verändert")
         output(base / "manifest.json", {**previous, "files":updated})
         replace_image(root, base)
-    return "Renderer der Testkopie aktualisiert. Profil und Dashboard-Registrierung bleiben erhalten."
+    return "Testkopie aktualisiert. Profil und Dashboard-Registrierung bleiben erhalten."
 
 
 def change(root, action):
@@ -225,8 +243,8 @@ def change(root, action):
     if action == "uninstall" and not image.exists():
         return "Kein Testabbild installiert."
     previous = verify_lab(root, intact=action != "repair") if image.exists() else None
-    if action == "update-renderer":
-        return update_renderer(root, previous)
+    if action in ("update-renderer", "update-adapter"):
+        return update_renderer(root, previous, measurements=action == "update-adapter")
     if action in ("uninstall", "repair", "rollback") and registration(root).exists():
         raise ValueError("Zuerst das Dashboard im Testprofil mit dashboard-off abmelden")
     if action == "uninstall":
@@ -357,7 +375,7 @@ def validate_root(root, create):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["diagnose", "install", "repair", "update-renderer", "rollback",
+    parser.add_argument("action", choices=["diagnose", "install", "repair", "update-renderer", "update-adapter", "rollback",
                                           "report", "uninstall", "dashboard-on", "dashboard-off"])
     parser.add_argument("--root", type=Path, help="Absoluter Pfad zu einem eigenen token-optimizer-lab")
     args = parser.parse_args()

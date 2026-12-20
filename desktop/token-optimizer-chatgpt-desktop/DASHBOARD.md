@@ -1,10 +1,11 @@
 # Lokales Codex-Dashboard in der Desktop-App
 
-Die beiden Zugänge verwenden dasselbe [Upstream-Template](../../skills/token-optimizer/assets/dashboard.html) mit seinen sechs eingebetteten JavaScript-Modulen. Der [Generator](../../skills/token-optimizer/scripts/_measure/dashboard.py) erstellt einen zeitgebundenen Bericht über die erfassten Codex-Sitzungen des jeweiligen Profils. Ein angezeigter Thread begrenzt diese Gesamtauswertung nicht. Sie enthält keine Messung des normalen ChatGPT-Chats.
+**Dieser Chat** zeigt die laufenden Werte des aktiven lokalen Codex-Threads. Der **Profilbericht** wertet die erfassten Codex-Sitzungen des jeweiligen Profils über den [Generator](../../skills/token-optimizer/scripts/_measure/dashboard.py) aus. Leiste und MCP verwenden für diesen Bericht dasselbe [Upstream-Template](../../skills/token-optimizer/assets/dashboard.html) mit seinen sechs eingebetteten JavaScript-Modulen. Normale ChatGPT-Chats liefern keine lokalen Codex-Werte.
 
 ## Zugänge
 
-* In der separaten Testkopie öffnet **Dashboard** in der Leiste die mit `renderer_package.panel_code()` erzeugte Komponente. Die Auswahl von `dashboard.json` erfolgt ausdrücklich im eingebetteten Formular. Der Installer erzeugt die Datei mit `report` unter `profile/` im Testverzeichnis. Eine andere Laufzeit, ein falscher Dateiname oder eine Datei über 16 MiB wird abgewiesen.
+* **Dashboard → Dieser Chat** nutzt [live.mjs](live.mjs) und dieselbe geprüfte Momentaufnahme wie die Statusleiste. Die Grafik zerlegt die Gesamtsumme in neue Eingabe, wiederverwendete Eingabe und Ausgabe. Nur bei vollständigen, rechnerisch passenden Zählern erscheint der Balken. Reasoning ist Teil der Ausgabe. Das Dashboard aktualisiert sich bei Änderungen im offenen Chat. Das Öffnen löst keine Anfrage und keinen Profilimport aus.
+* **Dashboard → Profilbericht** öffnet die mit `renderer_package.panel_code()` erzeugte Komponente. Die Auswahl von `dashboard.json` erfolgt ausdrücklich im eingebetteten Formular. Der Installer erzeugt die Datei mit `report` unter `profile/` im Testverzeichnis. Eine andere Laufzeit, ein falscher Dateiname oder eine Datei über 16 MiB wird abgewiesen.
 * Der lokale MCP-Server in [dashboard.py](dashboard.py) bietet den Eintrag **Token Optimizer** für die Sidebar und als Thread-Tab an. Das Testpaket enthält die zugehörigen Plugin- und MCP-Manifeste. Der Host muss das lokale Plugin laden und die [OpenAI-Einstiegspunkte](https://developers.openai.com/plugins/build/extensions) unterstützen. Ein automatisch aktivierter Menüpunkt im Nutzerprofil ist nicht Teil dieser Tests. **Lokalen Bericht anzeigen** liest den aktuellen Stand. Zum Aktualisieren den Bericht erneut erzeugen und die Ansicht neu öffnen.
 
 ## Datenfluss und Grenzen

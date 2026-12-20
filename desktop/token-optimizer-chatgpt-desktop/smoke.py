@@ -9,16 +9,49 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install
+import quota
+
+
+def sandbox(app, online):
+    cmd = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+           "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+           "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
+           "--ro-bind", "/etc/fonts", "/etc/fonts", "--ro-bind", "/etc/os-release", "/etc/os-release",
+           "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
+           "--ro-bind", str(app), "/preview", "--proc", "/proc", "--dev", "/dev",
+           "--tmpfs", "/tmp", "--tmpfs", "/home", "--perms", "0700", "--dir", "/run/user/test"]
+    if Path("/etc/localtime").is_file():
+        cmd += ["--ro-bind", "/etc/localtime", "/etc/localtime"]
+    if online:
+        cmd += ["--share-net"]
+        for system in ("/etc/ssl", "/etc/ca-certificates", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
+            if Path(system).exists():
+                cmd += ["--ro-bind", system, system]
+    return cmd
+
+
+def read_startup_limits(root):
+    app = root / "image/app"
+    if install.sha(app / "resources/codex") != install.PIN["resources/codex"]:
+        raise ValueError("Ungeprüfte Codex-Runtime")
+    env = install.profile_env(root)
+    home = env["HOME"]
+    cmd = sandbox(app, True) + [
+        "--ro-bind", str(root / "image"), str(root / "image"),
+        "--bind", home, home, "--chdir", home, "/preview/resources/codex", "app-server", "--stdio"]
+    return quota.read_limits(cmd, env)
 
 
 def ui_status(line):
     """Only allow constant status labels out of the preview's output pipe."""
     if b"asar" in line.lower() and b"integrity" in line.lower():
         return "integrity warning"
-    for label in ("renderer ready", "composer mounted", "home in viewport",
+    for label in ("renderer ready", "composer mounted", "home in viewport", "quota reply received",
+                  "weekly gauge ready", "weekly gauge empty",
                   "thread in viewport", "chatgpt in viewport", "band outside viewport"):
         if b'"token-optimizer: ' + label.encode("ascii") + b'"' in line:
             return label
@@ -49,7 +82,7 @@ def interactive(cmd, env):
             raise ValueError("Testfenster mit Fehler beendet")
 
 
-def run(root, graphical=False, online=False, probe=False, testdir=None, status_only=False):
+def run(root, graphical=False, online=False, probe=False, testdir=None, status_only=False, startup_dir=None):
     install.check_package()
     data = install.verify_lab(root)
     app = root / "image/app"
@@ -61,30 +94,32 @@ def run(root, graphical=False, online=False, probe=False, testdir=None, status_o
     renderer = install.renderer
     assets = renderer.assets()
     renderer.verify(app / install.WEB, assets)
+    limits = None
+    if startup_dir:
+        if not (graphical and online) or probe or testdir:
+            raise ValueError("Limitabruf nur beim manuellen Online-Start")
+        limits = read_startup_limits(root)
+        print("Startkontingent empfangen" if limits else "Kein Startkontingent verfügbar", flush=True)
     if testdir:
         if graphical or online:
             raise ValueError("Komponententests nur ohne Fenster und Netzwerk")
-        original = root / "image/original-webview.asar"
-        if install.sha(original) != install.PIN[install.WEB]:
-            raise ValueError("Backup nicht verifiziert")
+        limits = {"week":{"percentUsed":12.5, "resetsAtMs":None, "observedAtMs":time.time_ns() // 1_000_000}}
         script = assets[renderer.BAND]
         suffix = b"\n})()\n\n})()\n"
         if not script.endswith(suffix):
             raise ValueError("Unbekanntes Bundle")
         assets[renderer.BAND] = script[:-len(suffix)] + (install.HERE / "test_native.js").read_bytes() + suffix
-        dest = Path(testdir) / "app"
+    if testdir or limits:
+        original = root / "image/original-webview.asar"
+        if install.sha(original) != install.PIN[install.WEB]:
+            raise ValueError("Backup nicht verifiziert")
+        dest = Path(testdir or startup_dir) / "app"
         shutil.copytree(app, dest, ignore=shutil.ignore_patterns("webview.asar"))
-        renderer.build(original, dest / install.WEB, assets)
+        renderer.build(original, dest / install.WEB, assets, limits=limits)
         app = dest
     # The smoke test is offline and ephemeral. A separately requested Wayland
     # preview shares only the test profile and display socket by default.
-    cmd = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
-           "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
-           "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
-           "--ro-bind", "/etc/fonts", "/etc/fonts", "--ro-bind", "/etc/os-release", "/etc/os-release",
-           "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
-           "--ro-bind", str(app), "/preview", "--proc", "/proc", "--dev", "/dev",
-           "--tmpfs", "/tmp", "--tmpfs", "/home", "--perms", "0700", "--dir", "/run/user/test"]
+    cmd = sandbox(app, online)
     if graphical:
         runtime = Path(os.environ["XDG_RUNTIME_DIR"])
         name = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
@@ -93,11 +128,6 @@ def run(root, graphical=False, online=False, probe=False, testdir=None, status_o
             raise ValueError("Keine eigene Wayland-Sitzung")
         env = install.profile_env(root)
         env.update(XDG_RUNTIME_DIR="/run/user/test", WAYLAND_DISPLAY="wayland-0")
-        if online:
-            cmd += ["--share-net"]
-            for system in ("/etc/ssl", "/etc/ca-certificates", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
-                if Path(system).exists():
-                    cmd += ["--ro-bind", system, system]
         cmd += ["--ro-bind", str(socket), "/run/user/test/wayland-0",
                 "--ro-bind", str(root / "image"), str(root / "image"),
                 "--bind", env["HOME"], env["HOME"], "--chdir", env["HOME"],
@@ -150,10 +180,13 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--wayland", action="store_true", help="Separate graphical preview with the persistent lab profile")
     parser.add_argument("--online", action="store_true", help="Allow the Wayland preview to use normal host networking")
+    parser.add_argument("--read-limits", action="store_true", help="Read Codex quota windows once before opening the online test window")
     parser.add_argument("--ui-status", action="store_true", help="Show only fixed renderer and window status labels during manual testing")
     parser.add_argument("--probe", action="store_true", help="End the offline graphical test after 18 s")
     parser.add_argument("--components", action="store_true", help="Second disposable image with a synthetic Shadow DOM test")
     args = parser.parse_args()
+    if args.read_limits and (not args.online or not args.wayland or args.components or args.probe):
+        parser.error("--read-limits benötigt die manuelle Online-Vorschau")
     if args.ui_status and (not args.wayland or args.probe or args.components):
         parser.error("--ui-status ist nur für die manuelle Wayland-Vorschau verfügbar")
     if args.probe and args.online:
@@ -164,7 +197,10 @@ if __name__ == "__main__":
         marker = install.validate_root(args.root, False)
         with marker.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            if args.components:
+            if args.read_limits:
+                with tempfile.TemporaryDirectory(dir=args.root) as startup:
+                    run(args.root, True, True, status_only=args.ui_status, startup_dir=startup)
+            elif args.components:
                 with tempfile.TemporaryDirectory() as testdir:
                     run(args.root, args.wayland, args.online, args.probe, testdir)
             else:

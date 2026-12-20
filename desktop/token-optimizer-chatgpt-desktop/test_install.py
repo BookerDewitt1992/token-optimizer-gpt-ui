@@ -131,6 +131,28 @@ class Installer(unittest.TestCase):
 
 
 class PreviewStatus(unittest.TestCase):
+    def test_quota_markup_contains_only_fixed_numeric_fields(self):
+        quota = {"week":{"percentUsed":25,"observedAtMs":1234,"resetsAtMs":None,
+                         "detail":"private"},"accountId":"private"}
+        self.assertEqual(lab.renderer.quota_meta(quota),
+                         b'<meta name="token-optimizer-limits" content="[null,[25,null,1234]]">')
+        self.assertEqual(lab.renderer.quota_meta(None),b"")
+        for bad in (True, -1, float("nan"), float("inf"), '<script>'):
+            quota["week"]["percentUsed"] = bad
+            with self.assertRaises(ValueError):
+                lab.renderer.quota_meta(quota)
+
+    def test_network_opt_in_is_required_for_quota(self):
+        self.assertNotIn("--share-net", smoke.sandbox("/example",False))
+        with patch.object(smoke, "read_startup_limits") as read:
+            for args in (["--read-limits"], ["--read-limits","--components"], ["--read-limits","--wayland"]):
+                with patch.object(sys, "argv", ["smoke.py","--root","/unused",*args]), \
+                        patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as exc:
+                    import runpy
+                    runpy.run_path(str(lab.HERE / "smoke.py"), run_name="__main__")
+                self.assertEqual(exc.exception.code, 2)
+            read.assert_not_called()
+
     def test_only_fixed_labels_are_printed(self):
         source = b'private example\nrendererWindowVisible=true\nrendererWindowVisible=true\n' \
                  b'prefix "token-optimizer: home in viewport" example\n' \
@@ -171,6 +193,9 @@ class RendererUpdate(unittest.TestCase):
         self.backend = self.image / "marketplace/backend.py"
         self.backend.parent.mkdir(parents=True)
         self.backend.write_text("# synthetic")
+        (self.image / lab.ADAPTER).mkdir(parents=True)
+        for name in ("metrics.py","publish.py"):
+            (self.image / lab.ADAPTER / name).write_text("# previous")
         self.web = self.image / "app" / lab.WEB
         self.web.parent.mkdir(parents=True)
         self.host = self.image / "app/ChatGPT"
@@ -211,6 +236,22 @@ class RendererUpdate(unittest.TestCase):
         with patch.object(lab.renderer, "build", side_effect=AssertionError):
             self.assertIn("bereits aktuell", self.update())
         self.assertEqual(self.web.stat().st_ino, inode)
+
+    def test_refresh_measurements_only_by_specific_action(self):
+        self.update()
+        adapter = self.image / lab.ADAPTER
+        self.assertEqual((adapter / "metrics.py").read_text(), "# previous")
+        before = lab.inventory(self.root)
+        renderer_inode = self.web.stat().st_ino
+        lab.change(self.root, "update-adapter")
+        self.assertEqual(self.web.stat().st_ino, renderer_inode)
+        for name in ("metrics.py","publish.py"):
+            self.assertEqual((adapter / name).read_bytes(), (lab.HERE / name).read_bytes())
+        after = lab.inventory(self.root)
+        self.assertEqual({name for name in after if after[name] != before[name]},
+                         {"image/manifest.json", *(str(Path("image") / lab.ADAPTER / name)
+                           for name in ("metrics.py","publish.py"))})
+        self.assertIn("bereits aktuell", lab.change(self.root, "update-adapter"))
 
     def test_running_preview_holds_shared_lock(self):
         with self.marker.open("rb") as lock:

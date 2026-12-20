@@ -31,3 +31,13 @@ Für den manuellen Test wurde die separate Vorschau mit Netzwerk gestartet. Der 
 Der Nutzer bestätigte die Leiste über der Projektwahl, das Öffnen der Details und die Dateiauswahl im Dashboard. Nach einer selbst gesendeten Testanfrage erschienen die Kontext- und Wochenanzeige sowie Tokenwerte in einem lokalen Codex-Thread. Beim Wechsel in einen leeren Chat verschwand der Kontextwert und kehrte im ursprünglichen Thread wieder. Die Abnahme dieses Ablaufs ist bestanden. Screenshots, Nutzerdaten und Gesprächsinhalte bleiben außerhalb des Repositorys.
 
 Die [Roadmap](ROADMAP.md) nennt die weiteren Prüfungen. Bei der Fortsetzung zuerst den Paketstand prüfen. Das Testprofil ist inzwischen angemeldet, für automatische Tests ausschließlich leere Profile verwenden. Keine Freigabe für eine produktive Installation, automatische Modellaufrufe oder Veröffentlichung.
+
+## 20.12.2026 · Phase 2 · Messwerte und Wiederaufnahme
+
+Die neue Ansicht **Dashboard → Dieser Chat** zeigt die Aufteilung der Token, Cache-Treffer, Kontextbelastung und Kontingente ohne Profilimport. Der Nutzer bestätigte die Ansicht im dunklen Design nach einem Neustart. Der vollständige Bericht mit elf Bereichen bleibt als **Profilbericht** erreichbar. Der optionale Schalter „Tokenstände merken“ speichert numerische Stände für bis zu 32 Threads im Testprofil. Zwei getrennte Browserfenster mit synthetischen Ereignissen bestätigten die Zuordnung.
+
+Der Nutzer gab die lokale Auswertung genau eines Testthreads frei. Kontext- und Wochenanzeige stimmten mit dem Verlauf überein. Im privaten Testprofil liegt ein einmaliger Export `Tokenstand.json`. Die optionale Auswertung nutzt die Engine des Forks. Bei Astra kennzeichnet „≈“ die unkalibrierte Vergleichskurve. Ein erneuter Zugriff auf weitere Sitzungen oder eine Neuberechnung des gesamten Testprofils war dafür nicht erforderlich.
+
+Beim ersten Neustart fehlte der Wochenwert bis zur nächsten Antwort. Passive Auswertung lieferte keinen verlässlichen Startwert. Der geprüfte [Startbefehl mit --read-limits](INSTALL_CHATGPT_DESKTOP.md) liest einmal die Kontingente des angemeldeten Testprofils über den mitgelieferten App-Server. Der Nutzer bestätigte die Wochenanzeige direkt nach dem Öffnen ohne neue Nachricht. Das Konto meldete kein 300-Minuten-Fenster. Dies gilt für den beobachteten Stand und ist keine Tarifregel.
+
+Für die Fortsetzung den Start mit `--wayland --online --read-limits --ui-status` im bereits freigegebenen Testprofil verwenden. Die automatische Testsuite bleibt auf separaten, leeren Profilen. Noch offen sind die manuelle Abnahme der Qualitätsanzeige nach Dateiauswahl und parallele aktive Desktop-Threads.

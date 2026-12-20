@@ -23,6 +23,8 @@
     const home = find()
     assert(home?.home && home.parent === parent && home.id === null)
     band = mount(home)
+    assert(band.host.shadowRoot.querySelector('.week b').textContent === '13 %')
+    assert(!document.head.querySelector('meta[name="token-optimizer-limits"]'))
     const rect = band.host.getBoundingClientRect()
     assert(rect.height > 0 && rect.bottom <= input.getBoundingClientRect().top)
     assert(band.host.shadowRoot.querySelector('.bind').hidden)
@@ -52,6 +54,11 @@
     }
     ui.querySelector('.dashboard').click()
     assert(ui.querySelector('dialog').open)
+    assert(ui.querySelector('.live [data-gauge=context] b').textContent === '50 %')
+    assert(ui.querySelector('.live [data-gauge=five]').hidden)
+    assert(ui.querySelector('.live [data-value=total]').textContent === '99.000')
+    assert(!ui.querySelector('.panel'))
+    ui.querySelector('.reportTab').click()
     const panel = ui.querySelector('.panel').shadowRoot
     const inputFile = panel.querySelector('#to-local')
     const transfer = new DataTransfer()
@@ -64,6 +71,10 @@
     assert(panel.querySelector('#footer-version').textContent === 'visolated-test')
     const links = [...panel.querySelectorAll('.nav-item')]
     assert(links.length === 11)
+    ui.querySelector('.sessionTab').click()
+    assert(!ui.querySelector('.live').hidden)
+    ui.querySelector('.reportTab').click()
+    assert(!ui.querySelector('.panel').hidden)
     for (const link of links) {
       link.click()
       const tab = panel.querySelector('#view-' + link.dataset.view + '.active')
@@ -71,8 +82,16 @@
     }
     console.info('token-optimizer: offline panel ready')
     ui.querySelector('.close').click()
-    await new Promise(resolve => setTimeout(resolve, 200))
-    assert(!ui.querySelector('.panel'))
+    assert(!ui.querySelector('.panel,.live') && !ui.querySelector('dialog').open)
+    const snapshot = {sessionId:id,status:'ok',quality:{score:82,curve:'astra-proxy'}}
+    const measurement = new DataTransfer()
+    measurement.items.add(new File([JSON.stringify(snapshot)], 'Tokenstand.json', {type:'application/json'}))
+    const picker = ui.querySelector('.metrics')
+    picker.files = measurement.files
+    await picker.onchange({target:picker})
+    for (let i=0;i<30 && ui.querySelector('.quality b').textContent !== '≈ 82';i++)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    assert(ui.querySelector('.quality b').textContent === '≈ 82')
     console.info('token-optimizer: component checks passed')
   } finally {
     band?.remove()

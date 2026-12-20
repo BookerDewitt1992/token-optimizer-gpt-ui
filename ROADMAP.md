@@ -6,6 +6,7 @@
 * Der Testbuild enthält eine im Dokumentfluss montierte Statusleiste und das bestehende Dashboard als lokale Komponente. Der reguläre MCP-Weg ist als eigener Marktplatz verfügbar. Messung, Kompaktierungsprotokoll und Übergabe sind pro Thread getrennt.
 * Die Installation und die Wiederherstellung des Originals sind gegen das reale CachyOS-Paket getestet. [TEST_REPORT.md](TEST_REPORT.md) trennt den Hoststart, die isolierte Komponentenprüfung und den angemeldeten Test.
 * **Phase 1** im angemeldeten Codex-Fenster bestätigt „New chat“, Details, Dashboard-Dialog und Live-Werte in einem lokalen Thread. Der Wechsel zwischen diesem Thread und einem leeren Chat erhält die Zuordnung im selben Fenster.
+* **Phase 2** ergänzt die Chat-Auswertung, den optionalen Tokenverlauf, die lokale Qualitätsheuristik und den Startabruf der Kontingente. Der Wochenstand erschien ohne neue Nachricht. Der Nutzer bestätigte die Anzeige im angemeldeten Fenster. Zwei parallele Browserfenster und simulierte Dateizugriffe sind automatisiert geprüft.
 
 ## Nächster Abnahmeschritt
 
@@ -13,7 +14,7 @@ Weitere manuelle Tests erfolgen in der separaten Vorschau. Die erste Testanfrage
 
 1. In einem normalen ChatGPT-Chat die sichtbare Position und Trennung von Codex prüfen. Im Desktop bei kleinen Fenstern, neben weiteren Portalnutzern und bei Eingabefokus kontrollieren, dass die Leiste keine Bedienelemente verdeckt.
 2. Mit zwei unterschiedlich belasteten Threads während des Streamings wechseln. Nur die zugehörigen Ereignisse dürfen die Threadwerte verändern. Kontowerte, Resetzeiten und Ausfall der Dateiquelle vergleichen. Die Zustellung im zweiten Fenster und nach Wiederaufnahme getrennt prüfen.
-3. Konsistenz zwischen Messdatei und sichtbarer Leiste nachweisen. Datei-Handle nach atomarem Ersatz, Zugriffsverlust, Konto- und Threadwechsel prüfen. Die authentifizierte Desktop-Dateiauswahl und das Öffnen des globalen sowie des gesprächsbezogenen Dashboard-Eintrags testen.
+3. Die Qualitätsanzeige aus `Tokenstand.json` über die tatsächliche Dateiauswahl im Desktop bestätigen. Das Verhalten echter Datei-Handles nach atomarem Ersatz und die Wiederaufnahme bei aktiviertem lokalen Verlauf prüfen. Die globalen und gesprächsbezogenen MCP-Einstiege im angemeldeten Konto testen.
 4. Nur nach separater Aktivierung der Hooks eine vom Host ausgelöste Kompaktierung beobachten und den tatsächlichen Ereignisablauf mit dem lokalen Vorher-Nachher-Protokoll abgleichen. Geschätzte und gemessene Daten getrennt bewerten. Kostenpflichtige Tests brauchen eine bewusste Auswahl.
 
 ## Weitere Entwicklung
