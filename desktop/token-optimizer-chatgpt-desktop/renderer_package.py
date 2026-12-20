@@ -77,41 +77,10 @@ def verify(path, expected=None):
 def panel_code():
     # Build from the same offline template, with local DOM and navigation.
     # No privileged subframe navigation and no runtime script evaluation.
-    welcome = """
-    <section id="to-start" lang="de" style="max-width:38rem;margin:10vh auto;padding:2rem">
-      <h1>Codex-Dashboard</h1>
-      <p style="margin:1rem 0">Wähle die Datei <b>dashboard.json</b> aus dem Testprofil.
-      Der lokale Bericht kann Projektnamen und Audit-Auszüge enthalten.</p>
-      <input id="to-local" type="file" accept=".json">
-      <p id="to-note" role="status" style="margin:1rem 0">Erzeuge den Bericht im Testprofil mit dem Befehl „report“ des Installers.</p>
-    </section>
-    <style>body:has(#to-start) > :is(.layout,#theme-toggle) {display:none}</style>"""
-    handler = """
-
-  document.getElementById('to-local').addEventListener('change', async function() {
-    try {
-      const file = this.files[0];
-      if (!file || file.name !== 'dashboard.json' || file.size > 16777216) throw Error();
-      const data = JSON.parse(await file.text(), (k, v) => {
-        if (k === '__proto__') throw Error();
-        return v;
-      });
-      if (data?.runtime !== 'codex' || !data.snapshot?.components || !data.snapshot?.totals) throw Error();
-      window.__TOKEN_DATA__ = data;
-      displayDashboard();
-      document.getElementById('to-start').remove();
-    } catch {
-      this.value = '';
-      document.getElementById('to-note').textContent = 'Ungültiger Bericht. Bitte den Export erneut erstellen.';
-    }
-  });
-  function displayDashboard() {
-"""
-    html = dashboard._template().replace("<body>", "<body>" + welcome)
-    entry, end = "  var data = window.__TOKEN_DATA__;", "  DB.init(data);\n});"
-    if html.count(entry) != 1 or html.count(end) != 1:
+    html = dashboard._template()
+    if (html.count(dashboard.MARKER) != 1 or html.count("  var data = window.__TOKEN_DATA__;") != 1
+            or html.count("  DB.init(data);\n});") != 1):
         raise ValueError("Geänderter Dashboard-Einstieg")
-    html = html.replace(entry, handler + entry).replace(end, "  DB.init(data);\n  }\n});")
     html = dashboard._restrict(html)
     scripts = "\n".join(re.findall(r"<script>(.*?)</script>", html, re.S))
     html = re.sub(r"<script>.*?</script>", "", html, flags=re.S)

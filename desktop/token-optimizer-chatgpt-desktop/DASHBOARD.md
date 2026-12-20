@@ -9,6 +9,13 @@
 * **Dashboard → Profilbericht** öffnet die mit `renderer_package.panel_code()` erzeugte Komponente. Die Auswahl von `dashboard.json` erfolgt ausdrücklich im eingebetteten Formular. Der Installer erzeugt die Datei mit `report` unter `profile/` im Testverzeichnis. Eine andere Laufzeit, ein falscher Dateiname oder eine Datei über 16 MiB wird abgewiesen.
 * Der lokale MCP-Server in [dashboard.py](dashboard.py) bietet den Eintrag **Token Optimizer** für die Sidebar und als Thread-Tab an. Das Testpaket enthält die zugehörigen Plugin- und MCP-Manifeste. Der Host muss das lokale Plugin laden und die [OpenAI-Einstiegspunkte](https://developers.openai.com/plugins/build/extensions) unterstützen. Ein automatisch aktivierter Menüpunkt im Nutzerprofil ist nicht Teil dieser Tests. **Lokalen Bericht anzeigen** liest den aktuellen Stand. Zum Aktualisieren den Bericht erneut erzeugen und die Ansicht neu öffnen.
 
+## Profilbericht in der Testkopie aktualisieren
+
+* **Einmal öffnen** lädt einen vorhandenen Bericht. **Andere Datei** entfernt ihn aus der Ansicht und öffnet erneut die Auswahl.
+* **Datei verbinden** erscheint, wenn das Fenster einen Dateiauswahldialog mit wiederverwendbarem Dateizugriff anbietet. Wähle gezielt `dashboard.json` aus. Die Leiste im Bericht zeigt den Änderungszeitpunkt der Datei. Die Verbindung gilt nur bis zum Trennen, Schließen oder Wechsel des Chats oder Kontos. Es wird kein Dateizugriff gespeichert.
+* Die Anzeige liest ausschließlich den gewählten Export. Sie erzeugt keinen neuen Bericht und greift auf keine weiteren Sitzungen zu. Sobald du den Export erneuerst, liest die sichtbare Ansicht Änderungen bei Dateiereignissen oder spätestens bei der nächsten erfolgreichen Prüfung von Änderungszeit und Größe im Fünf-Sekunden-Takt. Ohne Dateiereignis bleiben Änderungen mit identischer Größe und identischem Zeitstempel unerkannt. Die gewählte Ansicht bleibt erhalten. Bei einer offenen Befehlsvorschau, einer Notiz oder einer noch zu übernehmenden Auswahl pausiert die Aktualisierung.
+* Ein verlorener Lesezugriff, etwa beim Ersetzen der Datei, oder ein ungültiger Stand beendet die Verbindung. Wähle den Export dann erneut aus. Die Anzeige fordert keine Rechte im Hintergrund an. Falls das Verbinden in der App nicht verfügbar ist, steht **Einmal öffnen** weiterhin zur Verfügung.
+
 ## Datenfluss und Grenzen
 
 1. Der Host startet den lokalen Prozess über `python3 -I -B` mit dem Skriptpfad. `initialize` unterstützt die MCP-Versionen von 2024-11-05 bis einschließlich 2025-11-25 mit [klassischem Handshake](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning). Der Transport ist JSON-RPC über Standardein- und -ausgabe. Es gibt keinen HTTP-Port. Clients, die ausschließlich die neuere Variante mit `server/discover` verwenden, sind nicht abgedeckt.
@@ -28,7 +35,9 @@ python3 -B test_dashboard.py -v
 node test_dashboard_ui.cjs
 ```
 
-Der Python-Test prüft acht Fälle einschließlich des echten Upstream-Generators mit leerem Testprofil, der JSON-RPC-Kommunikation, ungültiger Berichte, der CSP und der Trennung zwischen Vorladen und Datenabruf. Der Firefox-Test lädt die Komponente im Shadow DOM und das MCP-Dokument mit `sandbox="allow-scripts"` in einem temporären Offline-Profil. Der Testhost reicht die UI-Aufrufe an den lokalen Testserver weiter. Bei 1.280 und 470 Pixeln Fensterbreite funktionierten jeweils die elf Ansichten und der Theme-Wechsel mit einem synthetischen Bericht. Firefox 153.0 meldete keine Seitenfehler oder Netzwerkanfragen aus dem Testkontext. Die Prüfung deckt weder die Plugin-Freischaltung im Konto noch den echten Desktop-Host ab.
+Der Python-Test prüft acht Fälle einschließlich des echten Upstream-Generators mit leerem Testprofil, der JSON-RPC-Kommunikation, ungültiger Berichte, der CSP und der Trennung zwischen Vorladen und Datenabruf. Der Firefox-Test lädt die Komponente im Shadow DOM und das MCP-Dokument mit `sandbox="allow-scripts"` in einem temporären Profil. Der Testhost reicht die UI-Aufrufe an den lokalen Testserver weiter. Bei 1.280 und 470 Pixeln Fensterbreite funktionierten jeweils die elf Ansichten und der Theme-Wechsel mit einem synthetischen Bericht.
+
+Für den Aktualisierungstest öffnet Firefox 153.0 einen lokal abgefangenen Testursprung. Der simulierte Auswahldialog liefert ein echtes Datei-Handle im privaten Dateisystem dieses Ursprungs. Der Test schreibt eine neue Datei unter demselben Namen und prüft, dass die Ansicht nach einer Unterbrechung für einen Entwurf einschließlich Tastaturfokus erhalten bleibt. Simulierte Zugriffe prüfen zusätzlich den ausgeblendeten Tab, fehlende Berechtigungen, ungültige Berichte und verspätete Ergebnisse beim Trennen und Schließen. Es gab keine Seitenfehler und keine externen Anfragen. Das Verhalten des echten Systemdialogs beim Ersetzen der Datei und die Plugin-Freischaltung im Konto bleiben offen.
 
 ## Verhalten im echten Renderer
 

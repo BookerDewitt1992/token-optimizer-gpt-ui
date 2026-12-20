@@ -57,6 +57,120 @@ async function checkViews(frame) {
   }
 }
 
+async function checkRefresh(page, panel) {
+  // Use real Firefox OPFS in a disposable origin. Only the picker is stubbed.
+  const context = page.context()
+  await context.route('**/*', route => route.request().url() === 'https://optimizer.test/report'
+    ? route.fulfill({ contentType:'text/html', body:'<div id="mount" style="height:760px"></div>' })
+    : route.abort())
+  // Firefox rejects even intercepted navigations with NS_ERROR_OFFLINE.
+  await context.setOffline(false)
+  await page.goto('https://optimizer.test/report')
+  await context.setOffline(true)
+  await page.clock.install()
+  await page.evaluate(async data => {
+    const dir = await navigator.storage.getDirectory()
+    const file = await dir.getFileHandle('dashboard.json', { create:true })
+    window.writeReport = async version => {
+      const writer = await file.createWritable()
+      await writer.write(JSON.stringify({...data,version}))
+      await writer.close()
+    }
+    await window.writeReport('initial')
+    window.showOpenFilePicker = async () => [file]
+    window.FileSystemObserver = undefined
+  }, report)
+  await page.addScriptTag({ content:panel + '\nwindow.closeReport = openReport(document.getElementById("mount"))' })
+  const mount = page.locator('#mount')
+  const connect = mount.locator('#to-connect')
+  const version = mount.locator('#footer-version')
+  const disconnect = mount.locator('#to-disconnect')
+  const ready = name => mount.getByText('v' + name, {exact:true}).waitFor({state:'attached'})
+  await connect.click()
+  await ready('initial')
+  await mount.locator('.nav-item[data-view="quick"]').press('Enter')
+  await mount.locator('#notes-input').fill('Entwurf')
+  await page.evaluate(() => window.writeReport('changed-longer'))
+  await page.clock.fastForward(5100)
+  await mount.getByText(/Aktualisierung pausiert/).waitFor()
+  assert.equal(await version.textContent(), 'vinitial')
+  assert.equal(await mount.locator('#notes-input').inputValue(), 'Entwurf')
+  await mount.locator('#notes-input').fill('')
+  await mount.locator('.nav-item[data-view="quick"]').focus()
+  await page.clock.fastForward(5100)
+  await ready('changed-longer')
+  await mount.locator('#view-quick.active').waitFor()
+  assert.equal(await mount.evaluate(n => n.shadowRoot.activeElement?.dataset.view), 'quick')
+  await disconnect.click()
+  await connect.waitFor()
+  assert.equal(await version.count(), 0)
+  // Control event delivery, timestamps and permission loss independently.
+  await page.evaluate(data => {
+    window.counts = {reads:0, releases:0, prompts:0}
+    window.permission = 'granted'
+    window.sample = data
+    window.FileSystemObserver = class {
+      constructor(callback) { this.callback = callback }
+      observe() { window.changed = this.callback }
+      disconnect() { window.counts.releases++ }
+    }
+    window.showOpenFilePicker = async () => [{
+      name:'dashboard.json',
+      queryPermission:async () => window.permission,
+      requestPermission:async () => { window.counts.prompts++; return 'denied' },
+      getFile: async () => {
+        window.counts.reads++
+        const file = new File([JSON.stringify(window.sample)],'dashboard.json',{lastModified:1000})
+        if (window.delay) await new Promise(resolve => { window.finishRead = resolve })
+        return file
+      }
+    }]
+  }, report)
+  await connect.click()
+  await ready('test-42')
+  await mount.evaluate(n => { n.hidden = true })
+  await page.evaluate(() => { window.sample.version = 'test-43'; return window.changed() })
+  await page.clock.fastForward(5100)
+  assert.equal(await page.evaluate(() => window.counts.reads), 1)
+  await mount.evaluate(n => { n.hidden = false })
+  // The earlier notification must be remembered even though size and mtime
+  // did not change and no second notification arrives after switching tabs.
+  await page.clock.fastForward(5100)
+  await ready('test-43')
+  await page.evaluate(() => { window.permission = 'prompt'; return window.changed() })
+  await connect.waitFor()
+  assert.equal(await version.count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.counts), {reads:2, releases:1, prompts:0})
+  await page.evaluate(() => { window.permission = 'granted' })
+  await connect.click()
+  await ready('test-43')
+  await page.evaluate(() => { window.sample.runtime = 'claude'; return window.changed() })
+  await connect.waitFor()
+  assert.equal(await version.count(), 0)
+  await page.evaluate(() => { window.sample.runtime = 'codex' })
+  await connect.click()
+  await ready('test-43')
+  await page.evaluate(() => { window.delay = true; window.changed() })
+  await page.waitForFunction(() => window.finishRead != null)
+  await disconnect.click()
+  await page.evaluate(() => { window.finishRead(); window.delay = false; window.finishRead = null })
+  await connect.waitFor()
+  assert.equal(await version.count(), 0)
+  await connect.click()
+  await ready('test-43')
+  await page.evaluate(() => { window.delay = true; window.changed() })
+  await page.waitForFunction(() => window.finishRead != null)
+  const reads = await page.evaluate(() => {
+    window.closeReport()
+    window.finishRead()
+    window.changed()
+    return window.counts.reads
+  })
+  await page.clock.fastForward(10100)
+  assert.equal(await mount.count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.counts), {reads, releases:4, prompts:0})
+}
+
 async function run() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'optimizer-dashboard-'))
   let browser
@@ -112,6 +226,12 @@ async function run() {
       assert.equal(await frame.locator('.layout').isVisible(), false)
       if (mode === 'panel') {
         const input = frame.locator('#to-local')
+        assert.ok(await frame.locator('#to-connect').isHidden())
+        const chooser = page.waitForEvent('filechooser')
+        await frame.locator('#to-import').click()
+        await (await chooser).setFiles({ name:'unrelated.json', mimeType:'application/json',
+          buffer: Buffer.from(JSON.stringify(report)) })
+        await frame.getByText('Ungültiger Bericht.', { exact:false }).waitFor()
         await input.setInputFiles({ name: 'dashboard.json', mimeType:'application/json',
           buffer: Buffer.from(JSON.stringify({ ...report, runtime: 'claude' })) })
         await frame.getByText('Ungültiger Bericht.', { exact:false }).waitFor()
@@ -124,12 +244,18 @@ async function run() {
         await button.click()
       }
       await checkViews(frame)
+      if (mode === 'panel') {
+        await frame.locator('#to-disconnect').click()
+        await frame.locator('#to-start').waitFor()
+        await checkRefresh(page, panel)
+        console.log('Connected report, paused edits, permission loss and cleanup passed')
+      }
       assert.deepEqual(calls, mode === 'panel' ? [] : ['ui/initialize', 'ui/notifications/initialized', 'tools/call'])
       await page.close()
       console.log(mode + ': 11 views and theme passed at ' + width + 'px')
     }
     assert.deepEqual(errors, [])
-    assert.deepEqual(requests, [])
+    assert.deepEqual(requests, ['https://optimizer.test/report'])
     console.log('Offline component and MCP App passed in Firefox ' + browser.version())
   } finally {
     if (browser) await browser.close()
