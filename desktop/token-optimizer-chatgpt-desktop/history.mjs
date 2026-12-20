@@ -8,7 +8,7 @@ const historyLifetime = 24 * 60 * 60 * 1000
 const historyTime = n => Number.isSafeInteger(n) && n > 0 && n < 253402300800000
 
 // Project live data onto a fixed schema. Never serialize the supplied object.
-function usageRecord(source, observedAtMs) {
+function usageRecord(source, observedAtMs, allowInvalidation = false) {
   if (!historyTime(observedAtMs) || !source || typeof source !== 'object' || Array.isArray(source)) return null
   const record = { observedAtMs }
   for (const field of historyFields) {
@@ -16,7 +16,10 @@ function usageRecord(source, observedAtMs) {
     if (n !== null && (!Number.isSafeInteger(n) || n < 0 || (field === 'contextWindow' && !n))) return null
     record[field] = n
   }
-  return historyFields.some(k => k !== 'contextWindow' && record[k] !== null) ? record : null
+  if (historyFields.some(k => k !== 'contextWindow' && record[k] !== null)) return record
+  // A compaction in a window with no counters must still supersede older
+  // observations in other windows. Persist only the time and null fields.
+  return allowInvalidation && record.contextWindow === null ? record : null
 }
 
 function decodeUsage(raw) {
@@ -25,7 +28,7 @@ function decodeUsage(raw) {
     const data = JSON.parse(raw)
     if (!Object.hasOwn(data, 'observedAtMs') || Object.keys(data).length !== historyFields.length + 1 ||
         !historyFields.every(k => Object.hasOwn(data, k))) return null
-    return usageRecord(data, data.observedAtMs)
+    return usageRecord(data, data.observedAtMs, true)
   } catch { return null }
 }
 
@@ -101,21 +104,33 @@ export class UsageHistory {
       const at = snapshot.observedAtMs ?? snapshot.usageAtMs ?? snapshot.lastEventAtMs ?? now
       if (!historyTime(at) || at > now || now - at >= historyLifetime) return false
       const key = historyPrefix + id
-      const old = decodeUsage(this.#storage.getItem(key))
+      const previous = this.#storage.getItem(key)
+      const old = decodeUsage(previous)
       if (old && old.observedAtMs > at) return false
-      const record = usageRecord(snapshot, at)
+      const compacted = snapshot.contextTokens === null &&
+        Number.isSafeInteger(snapshot.compactions) && snapshot.compactions > 0
+      const record = usageRecord(snapshot, at, compacted)
       if (!record) {
-        // A compaction may arrive before the first live usage event.
-        if (snapshot.contextTokens === null) this.#storage.removeItem(key)
+        if (snapshot.contextTokens === null && historyFields.every(k => snapshot[k] == null) &&
+            this.#storage.getItem(key) === previous) this.#storage.removeItem(key)
         return false
       }
       const raw = JSON.stringify(record)
-      this.#storage.setItem(key, raw)
+      // localStorage has no compare-and-swap. Check for a newer observation
+      // or opt-out immediately before each write, including a quota retry.
+      const unchanged = () => this.enabled() && this.#storage.getItem(key) === previous
+      if (!unchanged()) return false
+      try { this.#storage.setItem(key, raw) }
+      catch {
+        this.#prune(now)
+        if (!unchanged()) return false
+        this.#storage.setItem(key, raw)
+      }
       if (!this.enabled()) {
-        this.#storage.removeItem(key)
+        if (this.#storage.getItem(key) === raw) this.#storage.removeItem(key)
         return false
       }
-      this.#prune(now, key)
+      this.#prune(now)
       return this.#storage.getItem(key) === raw
     } catch { return false }
   }
@@ -125,9 +140,12 @@ export class UsageHistory {
     try {
       const key = historyPrefix + id
       this.#prune(now, key)
-      const data = decodeUsage(this.#storage.getItem(key))
+      const raw = this.#storage.getItem(key)
+      const data = decodeUsage(raw)
       const age = now - data?.observedAtMs
-      return age >= 0 && age < historyLifetime ? data : null
+      // A host account change clears records but preserves the preference.
+      if (!data || age < 0 || age >= historyLifetime || !this.enabled()) return null
+      return this.#storage.getItem(key) === raw ? data : null
     } catch { return null }
   }
 }

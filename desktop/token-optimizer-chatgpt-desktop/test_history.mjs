@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { UsageHistory } from './history.mjs'
+import { Sessions } from './events.mjs'
 
 const now = 1780000000000
 const day = 86400000
@@ -95,6 +96,91 @@ test('Compaction explicitly invalidates context even when a window has no other 
   assert.deepEqual(history.read(A, now + 1), {...sample, contextTokens:null, observedAtMs:now + 1})
   history.save(B, {contextTokens:null}, now + 2)
   assert.equal(history.read(B, now + 2), null)
+})
+
+test('Compacting in a second window invalidates stale live context across remounts', () => {
+  const storage = new Storage()
+  const first = new UsageHistory(storage), second = new UsageHistory(storage)
+  const live = new Sessions(), remote = new Sessions()
+  const owner = {location:{origin:'app://-'}}
+  function notify(sessions, method, params, at) {
+    const data = {type:'mcp-notification',hostId:'local',method,params:{threadId:A,...params}}
+    assert.ok(sessions.receive({source:owner,origin:owner.location.origin,ports:[],data}, owner, at))
+  }
+  function usage(n, at) {
+    notify(live, 'thread/tokenUsage/updated', {tokenUsage:{
+      modelContextWindow:5000, last:{totalTokens:n}, total:{totalTokens:10000}
+    }}, at)
+  }
+  first.enable(true)
+  usage(1500, now)
+  first.save(A, live.snapshot(A), now)
+  first.save(B, sample, now)
+  notify(remote, 'thread/compacted', {turnId:'one'}, now + 1)
+  second.save(A, remote.snapshot(A), now + 1)
+  const after = live.snapshot(A, null, first.read(A, now + 2))
+  assert.equal(after.contextPercent, null)
+  assert.equal(first.save(A, live.snapshot(A), now + 2), false)
+  assert.equal(first.read(B, now + 2).contextTokens, 1500)
+  usage(300, now + 3)
+  assert.equal(first.save(A, live.snapshot(A), now + 3), true)
+  assert.equal(remote.snapshot(A, null, second.read(A, now + 3)).contextPercent, 6)
+})
+
+test('An overlapping save must not overwrite a newer observation from another window', () => {
+  const storage = new Storage()
+  const first = new UsageHistory(storage), second = new UsageHistory(storage)
+  first.enable(true)
+  first.save(A, sample, now)
+  const get = storage.getItem.bind(storage)
+  storage.getItem = key => {
+    const raw = get(key)
+    if (key.endsWith(A)) {
+      storage.getItem = get
+      second.save(A, {totalTokens:500}, now + 2)
+    }
+    return raw
+  }
+  assert.equal(first.save(A, {totalTokens:100}, now + 1), false)
+  assert.equal(second.read(A, now + 2).totalTokens, 500)
+})
+
+test('Discard observations cleared by opt-out or account change during a read', () => {
+  const storage = new Storage()
+  const first = new UsageHistory(storage), second = new UsageHistory(storage)
+  const get = storage.getItem.bind(storage)
+  for (const optOut of [false, true]) {
+    first.enable(true)
+    first.save(A, sample, now)
+    let reads = 0
+    storage.getItem = key => {
+      const raw = get(key)
+      if (key.endsWith(A) && ++reads === 2) {
+        storage.getItem = get
+        if (optOut) second.enable(false)
+        else second.clear()
+      }
+      return raw
+    }
+    assert.equal(first.read(A, now + 1), null)
+    assert.equal(first.enabled(), !optOut)
+    assert.equal(storage.length, optOut ? 0 : 1)
+  }
+})
+
+test('Expired observations free quota before saving a different thread', () => {
+  const storage = new Storage()
+  const history = new UsageHistory(storage)
+  history.enable(true)
+  history.save(A, sample, now)
+  const set = storage.setItem.bind(storage)
+  storage.setItem = (key, value) => {
+    if (storage.length >= 2 && !storage.data.has(key)) throw Error('quota')
+    set(key, value)
+  }
+  assert.equal(history.save(B, sample, now + day), true)
+  assert.equal(history.read(A, now + day), null)
+  assert.equal(history.read(B, now + day).totalTokens, 10000)
 })
 
 test('Keep the 32 latest observations and expire on access after exactly 24 hours', () => {
