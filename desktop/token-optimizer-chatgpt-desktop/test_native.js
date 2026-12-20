@@ -160,7 +160,14 @@
     }
     const restored = band.host.shadowRoot
     restored.querySelector('.context').click()
-    report('thread/compacted',{})
+    const boundary = {item:{type:'contextCompaction',id:'boundary'}}
+    report('item/started',boundary)
+    report('thread/tokenUsage/updated',{tokenUsage:{
+      last:{totalTokens:2900},modelContextWindow:10000,total:{totalTokens:100000}}})
+    report('thread/tokenUsage/updated',{tokenUsage:{
+      last:{inputTokens:0,outputTokens:0,totalTokens:1450},modelContextWindow:10000,total:{totalTokens:100000}}})
+    assert(restored.querySelector('.context b').textContent === '–')
+    report('item/completed',boundary)
     assert(restored.querySelector('.comparison').hidden)
     assert(restored.querySelector('.quality b').textContent === '–')
     report('thread/tokenUsage/updated',{tokenUsage:{
@@ -168,6 +175,19 @@
     assert(!restored.querySelector('.comparison').hidden)
     assert(restored.querySelector('.change span').textContent === '3.000 Token weniger')
     assert(restored.querySelector('.quality b').textContent === '–')
+    for (const id of ['one','two','three']) {
+      report('item/completed',{item:{id,type:'commandExecution',status:'failed'}})
+    }
+    assert(restored.querySelector('.advice strong').textContent === 'Mögliche Schleife')
+    report('item/completed',{item:{id:'four',type:'commandExecution',status:'completed'}})
+    assert(restored.querySelector('.advice').hidden)
+    for (const [cached,total] of [[1800,103000],[200,105000]]) {
+      report('thread/tokenUsage/updated',{tokenUsage:{last:{inputTokens:2000,outputTokens:5,
+        cachedInputTokens:cached},modelContextWindow:10000,total:{totalTokens:total}}})
+    }
+    restored.querySelector('.cache').click()
+    assert(restored.querySelector('.factNote').textContent.includes('10 % · davor 90 %'))
+    assert(restored.querySelector('.advice strong').textContent === 'Weniger Cache-Treffer')
     console.info('token-optimizer: component checks passed')
   } finally {
     band?.remove()

@@ -260,6 +260,71 @@ test('A compaction compares the next new host observation only, never counts it 
   assert.equal(read().contextComparison,undefined)
 })
 
+test('Real host order keeps the last pre-compact call across the intermediate summary and size estimate', () => {
+  const sessions = new Sessions()
+  const emit = e => sessions.receive(e,owner,now)
+  const read = () => sessions.snapshot(A)
+  const item = {threadId:A,turnId:'turn-1',item:{type:'contextCompaction',id:'boundary'}}
+  const sample = (n,total) => {
+    const msg = tokens(A,n,total)
+    msg.data.params.tokenUsage.modelContextWindow = 64000
+    return msg
+  }
+  const estimate = sample(5673,52000)
+  Object.assign(estimate.data.params.tokenUsage.last,{inputTokens:0,outputTokens:0})
+  emit(sample(40000,40000))
+  assert.ok(emit(message('item/started',item)))
+  emit(sample(40000,40000))
+  emit(sample(12000,52000))
+  emit(estimate)
+  assert.equal(read().contextTokens,null)
+  emit(message('item/completed',item))
+  emit(estimate)
+  assert.equal(read().contextComparison,undefined)
+  emit(sample(12000,64000))
+  assert.deepEqual(read().contextComparison,{before:40000,after:12000,window:64000,at:now})
+})
+
+test('Failed tool streaks are local, bounded by turn and time, and ignore duplicate delivery', () => {
+  const sessions = new Sessions()
+  const read = (at=now) => sessions.snapshot(A,null,null,at)
+  const end = (id,status='failed',turnId='attempt') => sessions.receive(message('item/completed',
+    {threadId:A,turnId,item:{type:'commandExecution',id,status,command:'private',aggregatedOutput:'private'}}),owner,now)
+  end('a')
+  end('b')
+  assert.equal(end('b'),false)
+  assert.equal(read().failedAttempts,undefined)
+  end('c')
+  assert.equal(read().failedAttempts,3)
+  assert.equal(sessions.snapshot(B,null,null,now).failedAttempts,undefined)
+  assert.ok(!JSON.stringify(read()).includes('private'))
+  assert.equal(read(now+120000).failedAttempts,undefined)
+  end('d','completed')
+  assert.equal(read().failedAttempts,undefined)
+  end('e')
+  end('f')
+  end('g','failed','other')
+  assert.equal(read().failedAttempts,undefined)
+})
+
+test('Reuse compares matched large inputs only and resets at a compaction', () => {
+  const sessions = new Sessions()
+  function read(input,cached,total) {
+    const e = tokens(A,input+5,total)
+    Object.assign(e.data.params.tokenUsage.last,{inputTokens:input,outputTokens:5,cachedInputTokens:cached})
+    sessions.receive(e,owner,now)
+    return sessions.snapshot(A)
+  }
+  assert.equal(read(2000,1600,5000).lastReuse,80)
+  assert.equal(read(3000,300,8000).previousReuse,80)
+  assert.equal(read(3000,300,8000).previousReuse,80)
+  assert.equal(read(500,350,8600).previousReuse,null)
+  assert.equal(read(500,550,9200).lastReuse,undefined)
+  read(2500,1000,12000)
+  sessions.receive(message('thread/compacted',{threadId:A,turnId:'one'}),owner,now)
+  assert.equal(read(3200,0,18000).previousReuse,null)
+})
+
 test('An unknown baseline, a changed window or a counter reset cannot produce a comparison', () => {
   for (const fault of ['missing','window','reset','invalid']) {
     const sessions = new Sessions()

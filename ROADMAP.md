@@ -16,11 +16,13 @@ Die Leiste und die Chatansicht übernehmen Sitzungsalter, Tool-Aufrufe, Kompakti
 
 Cache-Ablauf und nachweislich vermiedene Modelltoken bleiben ohne verlässliche Quelle offen. Die [Funktionsmatrix](FEATURE_PARITY.md) und die [bekannten Grenzen](KNOWN_LIMITATIONS.md) trennen die erreichte Abdeckung von den verbleibenden Abnahmetests.
 
-## Phase 3 · Begonnen
+## Phase 3 · Entwicklungsumfang in der Testkopie abgeschlossen
 
-Die Kontextkarte zeigt bei ausreichenden Live-Werten die Belegung vor und nach der Kompaktierung. Der optionale [Checkpoint-Export](desktop/token-optimizer-chatgpt-desktop/COMPACTION.md) ergänzt die automatischen Zwischenstände bei 20, 35, 50, 65 und 80 Prozent. Der Export kann alle Hooks auf einzeln freigegebene Testthreads beschränken. Die Registrierung in zwei Codex-Versionen wurde mit ausgeschaltetem Vertrauen geprüft. Die angemeldete Vorschau läuft weiterhin ohne aktivierte Hooks.
+Die Kontextkarte zeigt bei ausreichenden Live-Werten die Belegung vor und nach der Kompaktierung. Der optionale [Checkpoint-Export](desktop/token-optimizer-chatgpt-desktop/COMPACTION.md) ergänzt die automatischen Zwischenstände bei 20, 35, 50, 65 und 80 Prozent. Der Export kann alle Hooks auf einzeln freigegebene Testthreads beschränken. Der reine Registrierungstest auf zwei Codex-Versionen lässt alle Einträge zunächst ungeprüft. Die angemeldete Vorschau läuft weiterhin ohne aktivierte Hooks.
 
-Als Nächstes den Zeitpunkt der Zustellung von `Stop`, `PreCompact` und `PostCompact` in einem eigens dafür freigegebenen Testprofil prüfen. Danach den Erhalt der Aufgaben, Entscheidungen und offenen Punkte beim Wiederanlauf auswerten. Weitere Aufgaben bleiben Start Fresh, die sichere Kürzung von Tool-Ausgaben, Delta Reads, Strukturkarten und Schleifenerkennung.
+Der [Hosttest](desktop/token-optimizer-chatgpt-desktop/HOST_CYCLE.md) hat die Reihenfolge der Ereignisse sowie die Wiederherstellung nach manueller und automatischer Kompaktierung im gebündelten Codex geprüft. Der [Neustart mit Übergabe](desktop/token-optimizer-chatgpt-desktop/HANDOFF.md) nimmt einen geprüften Checkpoint oder den aktuellen Verlauf als Quelle. Die Leiste verwirft eine veraltete Vorschau. Die Übernahme in ein neues Gespräch bleibt eine bewusste Auswahl.
+
+Die fünf [Projektwerkzeuge](desktop/token-optimizer-chatgpt-desktop/WORKSPACE_TOOLS.md) ermöglichen Delta Reads, Strukturkarten, gekürzte Suche, Ausgabezusammenfassungen und gezieltes Nachlesen. Sie sind über eine separate Projekt- und Chatfreigabe nutzbar. Die Leiste erkennt Fehlerserien und Einbrüche der Cache-Trefferquote. Die [Funktionsmatrix](FEATURE_PARITY.md) beschreibt die Grenzen automatischer Ersetzung und des Cache-Managements. Der Testbetrieb mit echten Arbeitsinhalten ist separat freizugeben.
 
 ## Nächster Abnahmeschritt
 
@@ -34,6 +36,6 @@ Weitere manuelle Tests erfolgen in der separaten Vorschau. Die erste Testanfrage
 ## Weitere Entwicklung
 
 * Eine freigegebene Schnittstelle für die Aktion im aktiven Thread prüfen. Bei eindeutiger Zuordnung Kontextbereinigung und Übergabe mit Rückmeldung nach Ausführung ergänzen. Keine automatische Übernahme in eine zufällig neue Sitzung.
-* Zusätzliche Codex-Ereignisse für SessionEnd und Interrupt getrennt von den existierenden Runnern testen. Bei der Kompression gezielt den Verlust relevanter Suchtreffer aus dem [Benchmark](desktop/token-optimizer-chatgpt-desktop/BENCHMARK.md) untersuchen.
+* Zusätzliche Codex-Ereignisse für SessionEnd und Interrupt getrennt von den existierenden Runnern testen. Die Auswahl relevanter Treffer aus dem [Benchmark](desktop/token-optimizer-chatgpt-desktop/BENCHMARK.md) mit weiteren Dateiformaten und Projekten prüfen.
 * Schreibende Dashboard-Funktionen erst nach einem eigenen Bedien- und Berechtigungsmodell für den konkreten Desktop-Kontext integrieren. Keep Warm bleibt von einer verlässlichen Cache-Quelle und ausdrücklicher Aktivierung abhängig.
 * Bei einem App-Update Paket, Sicherheitsmechanismen, Renderermerkmale, Protokoll und vollständigen Testlauf erneut prüfen. Keine Veröffentlichung oder Weitergabe von Paketdateien.

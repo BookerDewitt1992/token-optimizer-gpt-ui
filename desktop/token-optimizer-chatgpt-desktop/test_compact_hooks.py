@@ -182,9 +182,10 @@ class CompactHooks(unittest.TestCase):
         self.hook("Stop", turn_id="turn-2")
         self.assertEqual(self.bands(), [35, 50])
         self.assertEqual(self.report(), paired)
-        recovered = self.hook("SessionStart")
-        self.assertIn("red bicycle", recovered)
-        self.assertNotIn("bakery", recovered)
+        # A newer request has already run. Replaying the old pre-compact
+        # save after that request would silently restore an obsolete task.
+        self.assertEqual(self.hook("SessionStart"), "")
+        self.assertFalse(self.report().get("restored"))
 
     def test_progressive_turn_identity_and_missing_data(self):
         self.hook("Stop", turn_id="wrong-turn")
@@ -258,6 +259,74 @@ class CompactHooks(unittest.TestCase):
         self.assertEqual(recovered["hookEventName"], "SessionStart")
         self.assertIn("red bicycle", recovered["additionalContext"])
         self.assertEqual(self.hook("SessionStart"), "")
+
+    def test_delayed_rollout_requires_post_event_and_real_boundary(self):
+        self.hook("PreCompact")
+        self.hook("PostCompact", turn_id="other")
+        self.assertNotIn("pending", self.report())
+        self.hook("PostCompact")
+        self.assertTrue(self.report()["pending"])
+        self.assertIsNone(self.report()["after"])
+        self.assertEqual(self.hook("SessionStart"), "")
+        self.compact()
+        self.assertIn("red bicycle", self.hook("SessionStart"))
+        self.assertEqual(self.report()["after"]["compactions"], 1)
+        self.assertNotIn("pending", self.report())
+        self.assertEqual(self.hook("SessionStart"), "")
+
+    def test_actual_compact_sequence_before_next_user_input(self):
+        # The local app server stores the assistant summary before the
+        # compacted record. The manual path starts a new turn before restore.
+        self.add_session(B, "Repair the blue car")
+        for sid, trigger in ((A, "manual"), (B, "auto")):
+            self.hook("PreCompact", sid, trigger=trigger)
+            self.append(usage(40000)
+                        + record("response_item", type="message", role="assistant", content=[
+                            {"type":"output_text", "text":"Never restore this summary."}])
+                        + record("token_usage_record", session_id=sid, thread_id=sid, turn_id="turn-1")
+                        + usage(40000)
+                        + record("compacted", replacement_history=[])
+                        + record("world_state")
+                        + record("turn_context", turn_id="turn-1")
+                        + record("event_msg", type="thread_settings_applied", thread_id=sid)
+                        + record("event_msg", type="item_completed", turn_id="turn-1",
+                                 thread_id=sid, item={"type":"ContextCompaction"}), sid)
+            self.hook("PostCompact", sid, trigger=trigger)
+            if trigger == "manual":
+                self.append(record("event_msg", type="task_complete", turn_id="turn-1")
+                            + record("event_msg", type="task_started", turn_id="turn-2")
+                            + record("turn_context", turn_id="turn-2"), sid)
+            recovered = self.hook("SessionStart", sid)
+            self.assertIn("red bicycle" if sid == A else "blue car", recovered)
+            self.assertNotIn("Never restore", recovered)
+            self.assertEqual(self.hook("SessionStart", sid), "")
+
+    def test_sidecar_and_transcript_prefix_must_match_the_recorded_checkpoint(self):
+        self.hook("PreCompact")
+        self.compact()
+        self.hook("PostCompact")
+        cp = self.cps / self.report()["checkpoint"]
+        sidecar = cp.with_suffix(".json")
+        original = sidecar.read_bytes()
+        sidecar.write_bytes(original.replace(b"bicycle", b"biplane"))
+        self.assertEqual(self.hook("SessionStart"), "")
+        sidecar.write_bytes(original)
+        self.transcript(A).write_bytes(self.transcript(A).read_bytes().replace(b"bicycle", b"biplane"))
+        self.assertEqual(self.hook("SessionStart"), "")
+        self.assertFalse(self.report().get("restored"))
+
+    def test_after_compact_with_unrelated_work_or_identity_stays_private(self):
+        self.hook("PreCompact")
+        self.compact()
+        self.hook("PostCompact")
+        original = self.transcript(A).read_bytes()
+        for row in (record("response_item", type="function_call", name="apply_patch"),
+                    record("response_item", type="message", role="user", content=[]),
+                    record("event_msg", type="thread_settings_applied", thread_id=B),
+                    record("turn_context", turn_id="other")):
+            self.transcript(A).write_bytes(original + row.encode())
+            self.assertEqual(self.hook("SessionStart"), "")
+        self.assertFalse(self.report().get("restored"))
 
     def test_pair_separates_cumulative_and_fresh_usage(self):
         self.append(record("event_msg", type="token_count", info={

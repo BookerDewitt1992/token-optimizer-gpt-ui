@@ -80,6 +80,37 @@ function activeItem(record, now) {
   else motion(record, now, 'tool-call', {tool:active})
 }
 
+// Use only completion status and the coarse tool family. The renderer
+// never needs a command, argument, path or response body to spot retries.
+function observeResult(record, item, turn, now) {
+  const prior = record.failure
+  record.failure = null
+  if (!turn || item.status !== 'failed' || !tools.has(item.type)) return
+  const consecutive = prior && prior.turn === turn && prior.type === item.type &&
+    now >= prior.at && now - prior.at < 120000
+  record.failure = {turn, type:item.type, at:now, count:consecutive ? prior.count + 1 : 1}
+}
+
+function observeReuse(record, usage) {
+  const input = count(usage.last.inputTokens), cached = count(usage.last.cachedInputTokens)
+  const total = count(usage.total.totalTokens), window = count(usage.modelContextWindow)
+  const prior = record.reuse
+  if (!input || cached == null || cached > input || !total || !window) {
+    record.reuse = null
+    return
+  }
+  if (prior?.total === total && prior.input === input && prior.cached === cached && prior.window === window) return
+  const rate = 100 * cached / input
+  const comparable = prior && total > prior.total && prior.window === window &&
+    input >= 1024 && prior.input >= 1024
+  record.reuse = {input,cached,total,window,rate,previous:comparable ? prior.rate : null}
+}
+
+function baseline(live) {
+  return live.contextTokens > 0 && live.contextTokens <= live.contextWindow && live.totalTokens > 0
+    ? {tokens:live.contextTokens, window:live.contextWindow, total:live.totalTokens} : null
+}
+
 function rememberEvent(record, tag) {
   if (record.seen.size >= 2048) record.seen.delete(record.seen.values().next().value)
   record.seen.add(tag)
@@ -364,6 +395,17 @@ export class Sessions {
       case 'thread/tokenUsage/updated': {
         const u = p.tokenUsage
         const input = count(u.last.inputTokens), output = count(u.last.outputTokens)
+        // After compaction Codex may send a replacement-size estimate
+        // alongside zero input and output. It is not a new invocation.
+        const replacement = input === 0 && output === 0 && count(u.last.totalTokens) > 0
+        if (replacement) {
+          this.#replaceLaunch(id)
+          live.contextTokens = null
+          record.contextAt = now
+          record.reuse = null
+          break
+        }
+        observeReuse(record, u)
         const context = input != null && output != null
           ? count(input + output) : count(u.last.totalTokens)
         live.contextWindow = count(u.modelContextWindow) || null
@@ -386,6 +428,8 @@ export class Sessions {
         break
       }
       case 'turn/started':
+        record.failure = null
+        record.compacting = null
         if (record.turn) rememberEvent(record, 'turn:' + record.turn)
         if (record.completed) rememberEvent(record, 'turn:' + record.completed)
         record.completed = null
@@ -409,7 +453,13 @@ export class Sessions {
         break
       }
       case 'item/started':
-        if (signal.compact) motion(record, now, 'compact-start')
+        if (signal.compact) {
+          // Codex can report the summary request and a replacement estimate
+          // before item/completed. Capture the user's last call now.
+          record.compacting = {turn, before:baseline(live)}
+          record.comparison = record.beforeCompact = null
+          motion(record, now, 'compact-start')
+        }
         else {
           record.items.set(signal.tag, activityOf(p.item))
           activeItem(record, now)
@@ -419,18 +469,22 @@ export class Sessions {
       case 'thread/compacted': {
         rememberEvent(record, signal.tag)
         if (signal.compact) {
+          record.failure = record.reuse = null
           motion(record, now, 'compact-end')
           live.compactions = (live.compactions ?? 0) + 1
           // Compare only two actual host observations in this window. This
           // difference can include new input and never measures avoided usage.
           record.comparison = null
-          record.beforeCompact = live.contextTokens > 0 && live.contextTokens <= live.contextWindow && live.totalTokens > 0
-            ? {tokens:live.contextTokens, window:live.contextWindow, total:live.totalTokens} : null
+          record.beforeCompact = record.compacting?.turn === turn ? record.compacting.before : baseline(live)
+          record.compacting = null
           live.contextTokens = null
           record.contextAt = record.compactedAt = now
         } else {
           if (record.items.delete(signal.tag)) activeItem(record, now)
-          if (signal.tool) live.toolCalls = (live.toolCalls ?? 0) + 1
+          if (signal.tool) {
+            live.toolCalls = (live.toolCalls ?? 0) + 1
+            observeResult(record, p.item, turn, now)
+          }
         }
         break
       }
@@ -491,6 +545,16 @@ export class Sessions {
       values.rememberedAtMs = rememberedAt
     }
     values.usageAtMs = Math.max(contextAt, totalAt, rememberedAt ?? 0) || null
+    const failure = record?.failure
+    if (failure?.count >= 3 && now >= failure.at && now - failure.at < 120000) {
+      values.failedAttempts = failure.count
+    }
+    const reuse = record?.reuse
+    if (reuse && !values.rememberedAtMs && values.contextTokens != null && reuse.total === values.totalTokens &&
+        reuse.window === values.contextWindow && fileAt <= record.contextAt) {
+      values.lastReuse = reuse.rate
+      values.previousReuse = reuse.previous
+    }
     if (record?.comparison && !values.rememberedAtMs && fileAt <= (record.contextAt ?? 0)) {
       values.contextComparison = {...record.comparison}
     }

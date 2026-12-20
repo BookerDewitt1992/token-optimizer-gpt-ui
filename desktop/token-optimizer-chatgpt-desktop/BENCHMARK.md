@@ -18,3 +18,7 @@ python3 -I -B desktop/token-optimizer-chatgpt-desktop/benchmark.py
 Die Messung zählt die Archivverweise in der gekürzten Ansicht mit. Bei den beiden gekürzten Ausgaben prüft der Test, dass sich hinter dem Verweis die vollständige Ausgabe bytegleich mit den Zugriffsrechten `0600` befindet. Bei allen vier Fällen müssen Fehlerkanal und Rückgabecode erhalten bleiben. Abweichende Versionen der Systemprogramme können andere Textlängen liefern.
 
 Die Suche spart hier viele Bytes, verbirgt aber **234 vollständige Treffer**. Wer einen davon zur Lösung braucht, muss das Archiv erneut lesen. Die Messung erfasst weder diesen Folgeaufwand noch die Güte einer Modellantwort. Der Fork nutzt intern eine [Tokenschätzung](../../skills/token-optimizer/scripts/token_estimate.py). Aus diesem Test lassen sich keine gemessenen Token-, Geld- oder Abolimit-Einsparungen ableiten.
+
+## Projektwerkzeug aus Phase 3
+
+[optimizer_search und optimizer_expand](WORKSPACE_TOOLS.md#prüfung-mit-synthetischen-daten) erlauben für dieselben beiden Dateien gezielten Zugriff auf alle 240 Treffer. Der Test prüft auch den Mehraufwand beim vollständigen Nachlesen.

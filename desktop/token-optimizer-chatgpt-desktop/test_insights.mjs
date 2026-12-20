@@ -1,6 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bandHeadline, sessionSavings, quotaInfo } from './insights.mjs'
+import { bandHeadline, sessionSavings, quotaInfo, optimizationAdvice } from './insights.mjs'
+
+test('Local recommendations prioritize failed retries, context pressure, then measured reuse', () => {
+  const s = {lastReuse:42,previousReuse:72}
+  assert.equal(optimizationAdvice({}),null)
+  assert.equal(optimizationAdvice({...s,previousReuse:71}),null)
+  assert.match(optimizationAdvice(s).body,/72 auf 42/)
+  assert.match(optimizationAdvice({...s,contextPercent:85}).title,/Kontext/)
+  assert.match(optimizationAdvice({...s,quality:{score:68},failedAttempts:3}).title,/Schleife/)
+  assert.equal(headline({failedAttempts:3}).tone,'warn')
+  assert.equal(headline({failedAttempts:3},{week:{percentUsed:100}}).title,'Wochenlimit erreicht')
+})
 
 const headline = (s, rest = {}) => bandHeadline(s, {id:'active', ...rest})
 test('Savings do not mix measurements, estimates and cached input', () => {

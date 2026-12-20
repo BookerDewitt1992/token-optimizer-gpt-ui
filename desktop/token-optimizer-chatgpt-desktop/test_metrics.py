@@ -51,6 +51,13 @@ def save(path, **values):
 
 
 class MetricsTests(unittest.TestCase):
+    def test_replacement_size_is_not_a_zero_fill_or_new_invocation(self):
+        state = metrics.empty(A, "ok")
+        payload = {"info":{"model_context_window":64000, "last_token_usage":{
+            "input_tokens":0,"output_tokens":0,"total_tokens":5673}}}
+        self.assertFalse(metrics.usage(payload, state))
+        self.assertIsNone(state["contextTokens"])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

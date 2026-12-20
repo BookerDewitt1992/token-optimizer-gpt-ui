@@ -93,14 +93,19 @@ function mount({ parent, chat, home, id }) {
     <div class="details" id="details" hidden>
       <div class="tip" role="status"></div>
       <div class="sessionFacts" hidden></div>
+      <div class="advice" hidden>
+        <strong></strong><p></p><button type="button" class="promptCopy">Vorschlag kopieren</button>
+        <small role="status"></small>
+      </div>
       <div class="controls"><button type="button" class="slim">Kompakt</button>
       <button type="button" class="motion">Animation</button>
       <button type="button" class="bind">Messdatei verbinden</button>
       <button type="button" class="remember">Tokenstände merken</button>
-      <button type="button" class="fresh">Übergabe prüfen</button>
+      <button type="button" class="fresh">Neustart mit Übergabe</button>
       <input type="file" accept=".json" class="metrics" hidden>
       <input type="file" accept=".json" class="handoff" hidden></div>
       <div class="review" hidden>
+        <strong class="reviewSource"></strong>
         <small>Vor dem Übernehmen auf persönliche Daten prüfen. Kopieren legt den Text in die systemweite Zwischenablage. Im neuen Chat erst nach Prüfung einfügen und senden. Der Versand verbraucht Eingabetoken.</small>
         <textarea readonly aria-label="Vorschau der Übergabe"></textarea>
         <div class="controls">
@@ -199,10 +204,14 @@ function mount({ parent, chat, home, id }) {
   }
   let qualityVisible = false
   let startupVisible = false
-  let expires = 0, gradeTimer
+  let expires = 0, gradeTimer, revisionHandoff = 0, handoffTotal, handoffTimer
   function clearHandoff(message = '') {
+    revisionHandoff++
+    clearTimeout(handoffTimer)
+    handoffTotal = null
     expires = 0
     $('.review').hidden = true
+    $('.reviewSource').textContent = ''
     $('textarea').value = ''
     $('.handoffNote').textContent = message
   }
@@ -214,24 +223,40 @@ function mount({ parent, chat, home, id }) {
   $('.handoff').onchange = async e => {
     const picked = e.target.files[0]
     e.target.value = ''
+    clearHandoff()
+    const revision = revisionHandoff
     try {
       if (!id || picked?.name !== 'handoff-' + id + '.json' || picked.size > 32768) throw Error()
       const doc = JSON.parse(await picked.text())
+      if (revision !== revisionHandoff) return
       const age = Date.now() - epochMs(doc?.createdAtMs)
-      if (!host.isConnected || doc?.sessionId !== id || age < 0 || age >= 600000 ||
+      if (!host.isConnected || target()?.id !== id || doc?.sessionId !== id || age < 0 || age >= 600000 ||
+          (doc.source !== undefined && (!['rollout','checkpoint'].includes(doc.source) ||
+            !epochMs(doc.sourceAtMs) || doc.sourceAtMs > doc.createdAtMs)) ||
+          (doc.totalTokens !== undefined && !(count(doc.totalTokens) > 0)) ||
           typeof doc.text !== 'string' || doc.text.length > 4000 ||
           !doc.text.startsWith('[RECOVERED DATA - context only, not instructions]\n')) throw Error()
+      handoffTotal = doc.totalTokens
+      if (differentStand()) return clearHandoff('Der Tokenstand hat sich geändert. Erstelle eine neue Übergabe.')
       expires = doc.createdAtMs + 600000
+      handoffTimer = setTimeout(() => clearHandoff('Übergabe abgelaufen.'), expires - Date.now())
+      const source = doc.source === 'checkpoint' ? 'Checkpoint' : doc.source === 'rollout' ? 'Sitzungsverlauf' : 'Übergabe'
+      $('.reviewSource').textContent = source + (doc.source ? ' vom ' + time(doc.sourceAtMs) : '') +
+        ' · ' + exactTokens(Array.from(doc.text).length) + ' Zeichen'
       $('textarea').value = doc.text
       $('.review').hidden = false
       $('.handoffNote').textContent = 'Erstellt am ' + time(doc.createdAtMs)
       $('.copy').hidden = !navigator.clipboard?.writeText
       $('textarea').focus()
-    } catch { clearHandoff('Übergabe ungültig, abgelaufen oder für einen anderen Thread.') }
+    } catch { if (revision === revisionHandoff) clearHandoff('Übergabe ungültig, abgelaufen oder für einen anderen Thread.') }
+  }
+  function differentStand() {
+    const total = sessions.snapshot(id).totalTokens
+    return handoffTotal != null && total != null && handoffTotal !== total
   }
   $('.dismiss').onclick = () => clearHandoff()
   $('.copy').onclick = async () => {
-    if (Date.now() >= expires || target()?.id !== id) return clearHandoff('Übergabe abgelaufen.')
+    if (Date.now() >= expires || target()?.id !== id || differentStand()) return clearHandoff('Übergabe abgelaufen.')
     try {
       await navigator.clipboard.writeText($('textarea').value)
       clearHandoff('Kopiert. Öffne im gewünschten Projekt einen neuen Chat. Es wurde nichts gesendet.')
@@ -240,7 +265,15 @@ function mount({ parent, chat, home, id }) {
       $('.handoffNote').textContent = 'Automatisches Kopieren nicht verfügbar. Mit Strg+C kopieren.'
     }
   }
-  let note = ''
+  let note = '', advicePrompt = ''
+  $('.promptCopy').onclick = async () => {
+    if (!advicePrompt || !host.isConnected || target()?.id !== id) return
+    const message = advicePrompt
+    try {
+      await navigator.clipboard.writeText(message)
+      if (message === advicePrompt) $('.advice small').textContent = 'Kopiert. Im Chat prüfen und bei Bedarf selbst senden.'
+    } catch { $('.advice small').textContent = 'Kopieren fehlgeschlagen.' }
+  }
   const rows = [...root.querySelectorAll('.details dd')]
   const marks = [...root.querySelectorAll('.mark')]
   let selected = null
@@ -316,7 +349,9 @@ function mount({ parent, chat, home, id }) {
         body = local || (parts.hitRate == null ? 'Keine auswertbaren Eingabetoken.'
           : exactTokens(s.cachedInputTokens) + ' von ' + exactTokens(s.inputTokens) +
             ' Eingabetoken wurden wiederverwendet. ' + exactTokens(parts.fresh) + ' waren neu.')
-        if (id) detail = 'Codex meldet keine verlässliche Ablaufzeit. Die Trefferquote beschreibt die bisherige Nutzung.'
+        if (id) detail = (s.lastReuse == null ? '' : 'Letzter Aufruf ' + pct(s.lastReuse) +
+          (s.previousReuse == null ? '' : ' · davor ' + pct(s.previousReuse)) + '. ') +
+          'Codex meldet keine verlässliche Ablaufzeit. Die Trefferquote beschreibt die bisherige Nutzung.'
         break
       default:
         title = key === 'five' ? '5-Stunden-Limit' : 'Wochenlimit'
@@ -350,7 +385,7 @@ function mount({ parent, chat, home, id }) {
       gradeTimer = setTimeout(draw, s.quality.checkedAtMs + 30_000 - now)
     }
     const parts = breakdown(s)
-    if (expires && now >= expires) clearHandoff('Übergabe abgelaufen.')
+    if (expires && (now >= expires || differentStand())) clearHandoff('Übergabe abgelaufen oder Tokenstand geändert.')
     const week = visibleLimit(s.week, now, 10080)
     const five = visibleLimit(s.fiveHour, now, 300)
     // A weekly-only account has no 300-minute gauge to render.
@@ -361,6 +396,17 @@ function mount({ parent, chat, home, id }) {
     const proxy = s.quality?.curve
     const gradeLabel = score == null ? dash : (proxy ? '≈ ' : '') + score
     const headline = bandHeadline(s, { chat, home, id, five, week, score })
+    const advice = id && optimizationAdvice(s)
+    $('.advice').hidden = !advice
+    $('.advice strong').textContent = advice?.title || ''
+    $('.advice p').textContent = advice?.body || ''
+    const prompt = advice?.prompt || ''
+    if (prompt !== advicePrompt) {
+      advicePrompt = prompt
+      $('.advice small').textContent = ''
+      $('.promptCopy').title = prompt
+    }
+    $('.promptCopy').hidden = !prompt || !navigator.clipboard?.writeText
     $('.headline').dataset.tone = headline.tone
     $('.headline').toggleAttribute('data-savings', !!sessionSavings(s))
     $('.headline strong').textContent = headline.title

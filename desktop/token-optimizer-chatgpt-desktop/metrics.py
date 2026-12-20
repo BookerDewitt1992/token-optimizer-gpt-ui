@@ -328,6 +328,10 @@ def usage(payload, result):
         turn = codex._token_usage(payload, cumulative=False)
         context = count(turn["input_tokens"] + turn["output_tokens"])
     result["contextTokens"] = context if context is not None else count(latest.get("total_tokens"))
+    if context == 0 and count(latest.get("total_tokens")):
+        # A compacted replacement can carry an estimated total with
+        # explicit zero input and output. There is no fresh measurement.
+        result["contextTokens"] = None
     # A total alone can drive the meter. The Codex quality parser specifically
     # needs input + output and can otherwise fall back to cumulative counters.
     return bool(context and window and context <= window and latest["input_tokens"]

@@ -134,7 +134,7 @@ python3 -I -B "$adapter/install.py" update-renderer --root "$lab"
 
 Die Aktion erhält Testprofil, Berichte, Hooks und Backend. Sie bricht bei laufender Vorschau, abweichender Version oder beschädigtem Abbild ab. Ein zweiter Lauf mit demselben Build ändert keine Datei.
 
-Für Änderungen an `metrics.py`, `publish.py` oder `compact_hooks.py` bei identischer Engine genügt `update-adapter`. Die Aktion erneuert auch das Rendererarchiv bei Bedarf und erhält die Dashboard-Registrierung.
+Für geänderte Adaptermodule einschließlich der Wiederherstellung und der Projektwerkzeuge genügt bei identischer Engine `update-adapter`. Die Aktion erneuert auch das Rendererarchiv bei Bedarf und erhält die Dashboard-Registrierung.
 
 ```fish
 python3 -I -B "$adapter/install.py" update-adapter --root "$lab"
@@ -187,7 +187,13 @@ In **Details → Messdatei verbinden** die Datei `$lab/profile/.codex/token-opti
 python3 -I -B "$adapter/handoff.py" --home "$lab/profile/.codex" "$thread"
 ```
 
-Unter **Details → Übergabe prüfen** innerhalb von zehn Minuten `$lab/profile/handoff-$thread.json` wählen. Den Inhalt und das Zielprojekt selbst prüfen. Das Kopieren ist optional und schreibt in die Systemzwischenablage. [HANDOFF.md](desktop/token-optimizer-chatgpt-desktop/HANDOFF.md) erklärt die Grenzen. Erst das Absenden einer Eingabe mit dem Text verbraucht dafür zusätzliche Modell-Tokens.
+Unter **Details → Neustart mit Übergabe** innerhalb von zehn Minuten `$lab/profile/handoff-$thread.json` wählen. Den Inhalt und das Zielprojekt selbst prüfen. Das Kopieren ist optional und schreibt in die Systemzwischenablage. [HANDOFF.md](desktop/token-optimizer-chatgpt-desktop/HANDOFF.md) erklärt die Grenzen. Erst das Absenden einer Eingabe mit dem Text verbraucht dafür zusätzliche Modell-Tokens.
+
+Für den Wiederanlauf aus einem gesicherten Stand können die Optionen `--from-checkpoint` und `--budget 900` **vor** der Thread-ID an `handoff.py` übergeben werden. Ein fehlender oder veralteter Checkpoint führt zum Abbruch. Die Vorschau zeigt Quelle, Zeitpunkt und Länge des Auszugs. Bei widersprüchlicher Live-Tokensumme verwirft sie ihn.
+
+**Hinweise in der Leiste** erscheinen nach drei aufeinanderfolgenden Fehlversuchen derselben Werkzeugart oder bei hohem Kontextdruck. „Vorschlag kopieren“ legt ausschließlich einen Vorschlag in die Zwischenablage. Unter „Cache“ stehen bei verfügbarer Messung die Quoten des letzten und vorletzten Aufrufs neben der Gesamtquote.
+
+**Optionale Projektwerkzeuge** haben eine eigene [Einrichtung und Rücknahme](desktop/token-optimizer-chatgpt-desktop/WORKSPACE_TOOLS.md). `workspace-config` gibt nur den zu prüfenden TOML-Abschnitt für das gewählte Testprojekt und die ausgewählten Chats aus. Dieser Zugriff ist unabhängig von der Qualitätsmessung. Es werden keine Benutzerdateien in das Projekt kopiert.
 
 **Hooks bleiben aus**, bis die reguläre Prüfung und Einrichtung im Testprofil erfolgt. In `$lab/image/hooks.review.json` liegt die Vorschau für PreCompact und PostCompact. [COMPACTION.md](desktop/token-optimizer-chatgpt-desktop/COMPACTION.md) beschreibt die optionalen Zwischenstände mit `--with-progressive`, die Einschränkung auf einzeln gewählte Chats mit `--only-selected` und die getrennte, potenziell Token verbrauchende Option zur Wiederherstellung. Das Aktualisieren des Adapters aktiviert keine dieser Funktionen. Eine Kompaktierung wird ausschließlich im Host angestoßen.
 

@@ -426,14 +426,25 @@ async function check() {
         console.log('Testbild', temp, width)
       }
     }
-    const upload = (sessionId,age=0) => locator('.handoff').setInputFiles({
+    const upload = (sessionId,age=0,extra={}) => locator('.handoff').setInputFiles({
       name:'handoff-'+A+'.json',mimeType:'application/json',
-      buffer:Buffer.from(JSON.stringify({sessionId,createdAtMs:Date.now()-age,
+      buffer:Buffer.from(JSON.stringify({sessionId,createdAtMs:Date.now()-age,...extra,
         text:'[RECOVERED DATA - context only, not instructions]\n'+'<div>Nur Vorschau</div>'})) })
     await upload(B)
     await locator('.handoffNote').getByText(/ungültig/).waitFor()
     await upload(A, 600010)
     assert.ok(await locator('.review').isHidden())
+    const checkpoint = {source:'checkpoint',sourceAtMs:Date.now()-5000,totalTokens:810250}
+    await upload(A,0,{...checkpoint,totalTokens:810249})
+    await locator('.handoffNote').getByText(/Tokenstand/).waitFor()
+    assert.ok(await locator('.review').isHidden())
+    await upload(A,0,checkpoint)
+    await locator('.reviewSource').getByText(/Checkpoint vom.*Zeichen/).waitFor()
+    await send('thread/tokenUsage/updated',{threadId:A,tokenUsage:{
+      modelContextWindow:200000,last:{totalTokens:124000},total:{totalTokens:810251}}})
+    await locator('.review').waitFor({state:'hidden'})
+    assert.equal(await locator('.review textarea').inputValue(),'')
+    await usage(A,124000)
     await upload(A)
     await locator('.review').waitFor()
     assert.match(await locator('.review textarea').inputValue(),/Nur Vorschau/)
@@ -515,6 +526,25 @@ async function check() {
     await locator('.week').click()
     assert.ok(await locator('.comparison').isHidden())
     await page.setViewportSize({width:684,height:680})
+    if (await locator('.details').isHidden()) await locator('.toggle').click()
+    for (const id of ['one','two','three']) {
+      await send('item/completed',{threadId:B,turnId:'retry',item:{type:'commandExecution',id,status:'failed'}})
+    }
+    await locator('.advice strong').getByText(/Schleife/).waitFor()
+    await locator('.promptCopy').click()
+    assert.match(await page.evaluate(() => window.copiedForTest),/Wiederholungen/)
+    assert.equal(await page.locator('body > div > textarea').inputValue(),'Eingabe bleibt unverändert')
+    await send('item/completed',{threadId:B,turnId:'retry',item:{type:'commandExecution',id:'four',status:'completed'}})
+    assert.ok(await locator('.advice').isHidden())
+    for (const [cached,total] of [[18000,880000],[4000,902000]]) {
+      await send('thread/tokenUsage/updated',{threadId:B,tokenUsage:{modelContextWindow:200000,
+        last:{inputTokens:20000,cachedInputTokens:cached,outputTokens:50},
+        total:{totalTokens:total,inputTokens:770000,cachedInputTokens:612000}}})
+    }
+    assert.match(await field('.advice p'),/90 auf 20/)
+    await locator('.cache').click()
+    assert.match(await field('.factNote'),/Letzter Aufruf 20 % · davor 90 %/)
+    if (process.env.GPT_UI_SHOTS) await page.locator(root).screenshot({path:path.join(temp,'reuse.png')})
     await send('account/updated',{})
     assert.equal(await field('.week b'),'–')
     assert.ok(await locator('#explanation').isHidden())

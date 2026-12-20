@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -93,6 +94,21 @@ class Installer(unittest.TestCase):
             call(root, "install")
             self.assertEqual(web.stat().st_ino, inode)
             call(root, "diagnose")
+            sample = root / "profile/projects/Demo"
+            sample.mkdir(parents=True)
+            (sample / "main.py").write_text("print('preview-only')\n")
+            sid = "00000000-0000-7000-8000-000000000001"
+            exported = subprocess.check_output(
+                [sys.executable, "-I", "-B", lab.HERE / "install.py", "workspace-config", "--root", root,
+                 "--project", "Demo"], input=json.dumps([sid]), text=True, timeout=60)
+            self.assertNotIn(sid, exported)
+            setup = tomllib.loads(exported)["mcp_servers"]["optimizer_workspace"]
+            query = {"jsonrpc":"2.0", "id":1, "method":"tools/call",
+                     "params":{"name":"optimizer_read", "arguments":{"path":"main.py"}, "_meta":{"threadId":sid}}}
+            response = subprocess.check_output([setup["command"],*setup["args"]], input=json.dumps(query)+"\n",
+                                               env=lab.profile_env(root), text=True, timeout=10)
+            self.assertIn("preview-only", json.loads(response)["result"]["content"][0]["text"])
+            self.assertFalse((root / "profile/.codex/config.toml").exists())
             call(root, "report")
             report = root / "profile/dashboard.json"
             data = json.loads(report.read_bytes())
@@ -280,7 +296,7 @@ class RendererUpdate(unittest.TestCase):
         self.backend.write_text("# synthetic")
         lab.output(self.image / lab.PLUGIN / lab.CODEX_MANIFEST, {"name":lab.NAME,"version":lab.engine_version()})
         (self.image / lab.ADAPTER).mkdir(parents=True)
-        for name in ("metrics.py","publish.py","compact_hooks.py"):
+        for name in ("metrics.py","publish.py","compact_hooks.py","handoff.py","dashboard.py"):
             (self.image / lab.ADAPTER / name).write_text("# previous")
         self.web = self.image / "app" / lab.WEB
         self.web.parent.mkdir(parents=True)
@@ -331,12 +347,12 @@ class RendererUpdate(unittest.TestCase):
         renderer_inode = self.web.stat().st_ino
         lab.change(self.root, "update-adapter")
         self.assertEqual(self.web.stat().st_ino, renderer_inode)
-        for name in ("metrics.py","publish.py","compact_hooks.py"):
+        for name in lab.ADAPTER_FILES:
             self.assertEqual((adapter / name).read_bytes(), (lab.HERE / name).read_bytes())
         after = lab.inventory(self.root)
-        self.assertEqual({name for name in after if after[name] != before[name]},
+        self.assertEqual({name for name in after if after[name] != before.get(name)},
                          {"image/manifest.json", *(str(Path("image") / lab.ADAPTER / name)
-                           for name in ("metrics.py","publish.py","compact_hooks.py"))})
+                           for name in lab.ADAPTER_FILES)})
         self.assertIn("bereits aktuell", lab.change(self.root, "update-adapter"))
 
     def test_stale_engine_rejects_partial_updates_and_diagnosis(self):

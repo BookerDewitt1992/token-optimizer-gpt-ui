@@ -298,7 +298,7 @@ def dispatch(method, params):
     raise LookupError
 
 
-def serve():
+def serve(dispatcher=dispatch):
     """One bounded JSON-RPC request per line. Never echo invalid inputs or local paths."""
     stream = sys.stdin.buffer
     while line := stream.readline(MAX_LINE + 1):
@@ -308,7 +308,7 @@ def serve():
                 while line and not line.endswith(b"\n"):
                     line = stream.readline(MAX_LINE + 1)
                 raise ValueError
-            request = json.loads(line)
+            request = json.loads(line, object_pairs_hook=_check_json)
             if not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str):
                 raise ValueError
             if "id" not in request:
@@ -316,7 +316,7 @@ def serve():
             if type(request["id"]) not in (str, int) or not isinstance(request.get("params", {}), dict):
                 raise ValueError
             message_id = request["id"]
-            body = {"result": dispatch(request["method"], request.get("params", {}))}
+            body = {"result": dispatcher(request["method"], request.get("params", {}))}
         except (json.JSONDecodeError, UnicodeDecodeError):
             body = {"error": {"code": -32700, "message": "Parse error"}}
         except LookupError:

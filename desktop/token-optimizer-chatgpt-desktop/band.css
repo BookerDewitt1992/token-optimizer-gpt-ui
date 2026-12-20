@@ -61,6 +61,11 @@ i { width:15px; height:15px; border-radius:50%; flex:none;
 #explanation .dismissFact { float:right; font-size:17px; line-height:1; margin:-5px -5px 0 6px }
 .assessment,.compactCopy { margin-top:7px; color:var(--accent); border:1px solid var(--edge) }
 .sessionFacts { margin-block:7px 4px; font-weight:550; overflow-wrap:anywhere }
+.advice,.review { margin:9px 0; padding:9px 11px; background:var(--paper);
+  border:1px solid var(--edge); border-radius:10px; overflow-wrap:anywhere }
+.advice { border-inline-start:3px solid var(--warn) }
+.advice p { margin:3px 0 }
+.advice button { color:var(--accent); margin:4px 0 0; border:1px solid var(--edge) }
 dl { margin:12px 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); gap:10px }
 dt,.tip,small { color:var(--muted); font-size:11px }
 dd { margin:2px 0 0; font-weight:580; overflow-wrap:anywhere }

@@ -1,5 +1,43 @@
 # Testbericht vom 20.12.2026
-## Phase 3 · Zwischenstände und grafischer Vergleich
+
+## Abschluss Phase 3 · Testkopie
+
+**188 verschiedene automatisierte Tests bestanden.** Die 141 Python-Tests und 47 Node-Tests umfassen den Installationszyklus und drei isolierte Durchläufe mit dem gebündelten Codex. Wiederholungen mit einer zweiten Laufzeit sind einmal gezählt. Browser, native Komponenten und die angemeldete Vorschau wurden zusätzlich geprüft.
+
+| Prüfbereich | Anzahl | Ergebnis |
+|---|---:|---|
+| Messung, Einzelbindung, ausgewählte Threads, Qualitätsquelle | 35 + 6 + 8 + 6 | Vorläufige Zähler ohne Ein- und Ausgabe werden als solche erkannt. Die Zuordnung bleibt auf den ausgewählten Thread beschränkt. |
+| Dashboard, Übergabe, Kontingent | 8 + 11 + 8 | Prüfsummen, Aktualität und Budget der Übergabe geprüft. Bei 900 UTF-16-Codeeinheiten blieben im [Vergleich](desktop/token-optimizer-chatgpt-desktop/HANDOFF.md) acht von acht vorgegebenen Textmerkmalen erhalten, zuvor sieben. |
+| Hooks und Host | 20 + 3 | Bei absichtlich unvollständiger Zusammenfassung kam ohne Wiederherstellung eine von drei Angaben im Folgeaufruf an. Mit Wiederherstellung waren es bei manueller und automatischer Kompaktierung jeweils drei. |
+| Projektwerkzeuge und MCP | 13 + 3 | Die beiden App-Server übermittelten die Thread-Zuordnung. Ein zweiter Thread ohne Freigabe erhielt keinen Zugriff. Alle 240 Treffer der [Vergleichssuche](desktop/token-optimizer-chatgpt-desktop/WORKSPACE_TOOLS.md) blieben abrufbar. Die Erstantwort umfasste 511 statt 18.144 Byte. Vollständiges Nachladen benötigte weitere 18.728 Byte. |
+| Installation | 20 | Paketprüfung, Aktualisierung, Reparatur, installierte Projektwerkzeuge und Rücknahme mit Testabbild geprüft. |
+| Ereignisse, Verlauf und Empfehlungen in Node | 47 | Vergleich vor und nach Kompaktierung, Verwerfen veralteter Daten, fehlgeschlagene Werkzeugaufrufe und Einbruch der Cache-Quote abgedeckt. |
+
+Der [Hosttest](desktop/token-optimizer-chatgpt-desktop/HOST_CYCLE.md) nutzte den gebündelten Codex 0.179.0-alpha.5.1 und einen lokalen Anbieter mit vorgegebenen Antworten. Die Ereignisauswertung der Leiste verglich 40.000 mit 12.000 Kontexttoken. Die Differenz von 28.000 beschreibt die Belegung. Weder Kostenersparnis noch Antwortqualität eines Modells wurden gemessen.
+
+### Wiederholung
+
+In einer isolierten Testumgebung mit temporärem `HOME`, `CODEX_HOME` und Arbeitsverzeichnis für temporäre Dateien aus dem Adapterverzeichnis starten. Der Abbildtest benötigt mindestens 5 GB freien Platz. Für den Hosttest gelten die [Voraussetzungen zur Isolation](desktop/token-optimizer-chatgpt-desktop/HOST_CYCLE.md).
+
+```bash
+cd desktop/token-optimizer-chatgpt-desktop
+node --test --test-isolation=none test_events.mjs test_history.mjs test_insights.mjs
+export GPT_UI_TEST_APP_SERVER=/usr/lib/chatgpt/resources/codex
+for suite in metrics watch_quality approved_threads quality_feed dashboard handoff quota compact_hooks workspace_tools workspace_mcp
+do
+  python3 -I -B "test_${suite}.py" -v || exit 1
+done
+GPT_UI_TEST_IMAGE=1 python3 -I -B test_install.py -v
+GPT_UI_TEST_HOST_CYCLE=1 python3 -I -B test_host_cycle.py -v
+```
+
+Die Tests für Hook-Registrierung und MCP liefen zusätzlich mit Codex 0.177.3 über `GPT_UI_TEST_APP_SERVER`. Firefox 153 prüfte mit `test_band_ui.cjs` und `test_dashboard_ui.cjs` die Leiste bei 320 bis 910 Pixeln, die Übergabe bei geänderter Tokensumme, Warnungen und alle elf Berichtsansichten im Panel und über MCP. `smoke.py --components` bestätigte die Komponenten im isolierten Owl-Test-DOM. Das leere Offline-Profil enthielt keinen angemeldeten Composer.
+
+Nach `update-adapter` und `diagnose` mit Paket 26.1215.40051-1 und Engine 5.13.88 meldete die angemeldete Vorschau den sichtbaren Composer, den Wochenstand und die erneut bestätigte Qualitätsnote im freigegebenen Einzelchat. Weder Checkpoint-Hooks noch Projektwerkzeuge wurden dort eingeschaltet. Die Tests haben keine Anfrage an ein echtes Modell gesendet.
+
+## Frühere Prüfläufe
+
+### Phase 3 · Zwischenstände und grafischer Vergleich
 
 **155 verschiedene automatisierte Tests bestanden.** Die 96 Python-Tests aus dem Phase-2-Lauf einschließlich des Installationszyklus ergänzen 16 Kompaktierungstests und 43 Node-Tests. Der zweite Durchlauf der 16 Hook-Tests mit der anderen Codex-Version wird nicht doppelt gezählt. Browser und native Komponententests kommen separat hinzu.
 

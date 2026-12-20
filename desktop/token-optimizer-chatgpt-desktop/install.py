@@ -34,6 +34,8 @@ MARK = "token-optimizer-lab-v1"
 NAME = "token-optimizer-gpt-ui"
 PLUGIN = Path("marketplace/plugins") / NAME
 ADAPTER = PLUGIN / HERE.relative_to(REPO)
+ADAPTER_FILES = ("dashboard.py", "compact_hooks.py", "metrics.py", "publish.py", "handoff.py",
+                 "recovery.py", "workspace_tools.py", "workspace_mcp.py")
 CODEX_MANIFEST = Path(".codex-plugin/plugin.json")
 
 
@@ -114,7 +116,7 @@ def plugin(base, root):
     if not (dest / "skills/token-optimizer/scripts/measure.py").is_file():
         raise ValueError("Git-Quellen für die Engine fehlen")
     (base / ADAPTER).mkdir(parents=True)
-    for name in ("dashboard.py", "compact_hooks.py", "metrics.py", "publish.py", "handoff.py"):
+    for name in ADAPTER_FILES:
         shutil.copyfile(HERE / name, base / ADAPTER / name)
     for name in ("LICENSE", "LICENSE-SMALL-BUSINESS.md"):
         shutil.copyfile(REPO / name, dest / name)
@@ -210,11 +212,13 @@ def update_renderer(root, previous, *, measurements=False):
     extra = renderer.assets()
     replacements = {}
     if measurements:
-        for name in ("metrics.py", "publish.py", "compact_hooks.py"):
+        for name in ADAPTER_FILES:
             path = ADAPTER / name
             source = HERE / name
+            if source.resolve() != source or not source.is_file():
+                raise ValueError("Ungültige Quelle für die Testkopie")
             digest = sha(source)
-            if digest != previous["files"][str(path)][0]:
+            if str(path) not in previous["files"] or digest != previous["files"][str(path)][0]:
                 replacements[path] = (source, digest)
     renderer.verify(web)
     with web.open("rb") as stream:
@@ -245,7 +249,7 @@ def update_renderer(root, previous, *, measurements=False):
             renderer.verify(new_web, extra)
             expected["app/" + WEB] = [sha(new_web), previous["files"]["app/" + WEB][1]]
         for path, (source, digest) in replacements.items():
-            mode = previous["files"][str(path)][1]
+            mode = previous["files"].get(str(path), (None, 0o600))[1]
             shutil.copyfile(source, base / path)
             (base / path).chmod(mode)
             expected[str(path)] = [digest, mode]
@@ -402,9 +406,12 @@ def validate_root(root, create):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["diagnose", "install", "repair", "update-renderer", "update-adapter", "rollback",
-                                          "report", "uninstall", "dashboard-on", "dashboard-off"])
+                                          "report", "uninstall", "dashboard-on", "dashboard-off", "workspace-config"])
     parser.add_argument("--root", type=Path, help="Absoluter Pfad zu einem eigenen token-optimizer-lab")
+    parser.add_argument("--project", help="Name eines einzelnen Testprojekts unter profile/projects")
     args = parser.parse_args()
+    if (args.action == "workspace-config") != (args.project is not None):
+        parser.error("--project gehört ausschließlich zu workspace-config und ist dort erforderlich")
     os.umask(0o077)
     if args.action == "diagnose" and args.root is None:
         check_package()
@@ -419,7 +426,21 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == "install":
             (args.root / "profile/.codex").mkdir(parents=True, exist_ok=True, mode=0o700)
-        if args.action in {"dashboard-on", "dashboard-off"}:
+        if args.action == "workspace-config":
+            if sys.stdin.isatty():
+                parser.error("Freigegebene IDs über die Standardeingabe erforderlich")
+            check_package()
+            image = args.root / "image"
+            manifest = verify_lab(args.root)
+            check_engine(image)
+            if (manifest["mode"] != "preview" or manifest["release"] != RELEASE
+                    or any(sha(image / ADAPTER / name) != sha(HERE / name) for name in ADAPTER_FILES)):
+                raise ValueError("Aktuelle Testkopie mit update-adapter vorbereiten")
+            from metrics import selected_ids
+            from workspace_mcp import configuration
+            print(configuration(image / ADAPTER / "workspace_mcp.py", args.root / "profile",
+                                args.project, selected_ids(sys.stdin.buffer)))
+        elif args.action in {"dashboard-on", "dashboard-off"}:
             print(dashboard_plugin(args.root, args.action == "dashboard-on"))
         elif args.action == "report":
             print(report(args.root))

@@ -26,6 +26,7 @@ export function bandHeadline(s, { chat, home, id, five, week, score }) {
   for (const [v,label] of buckets) if (v?.percentUsed >= 90)
     return alert(label + ' zu ' + Math.floor(v.percentUsed) + ' % verbraucht', 'bad')
   if (home) return calm('Neuer Codex-Chat', 'Warte auf erste Messwerte')
+  if (s.failedAttempts >= 3) return alert(s.failedAttempts + ' Fehlversuche in Folge · Vorgehen prüfen')
   if (s.contextPercent >= 85) return alert('Kontext fast voll · Kompaktierung prüfen',
     s.contextPercent >= 95 ? 'bad' : 'warn')
   if (score != null && score < 70) return alert('Kontextqualität niedrig · Details zur Bewertung öffnen')
@@ -34,6 +35,32 @@ export function bandHeadline(s, { chat, home, id, five, week, score }) {
   if (s.totalTokens != null) return calm(exactTokens(s.totalTokens) + ' Token gesamt',
     s.rememberedAtMs ? 'Gespeicherter Stand' : s.working ? 'Codex arbeitet' : '')
   return calm(s.working ? 'Codex arbeitet' : 'Warte auf Messwerte für diesen Chat')
+}
+
+export function cacheDrop(s) {
+  return Number.isFinite(s.lastReuse) && Number.isFinite(s.previousReuse) &&
+    s.previousReuse - s.lastReuse >= 30
+}
+
+// One local recommendation at a time. No prompts are inspected or sent.
+export function optimizationAdvice(s) {
+  if (s.failedAttempts >= 3) return {
+    title:'Mögliche Schleife',
+    body:s.failedAttempts + ' Aufrufe derselben Werkzeugart sind nacheinander fehlgeschlagen. ' +
+      'Prüfe den ersten Fehler und ändere den nächsten Versuch gezielt.',
+    prompt:'Pausiere weitere Wiederholungen. Beschreibe den ersten Fehler und schlage einen gezielt anderen nächsten Schritt vor.'
+  }
+  if (s.contextPercent >= 85 || s.quality?.score < 70) return {
+    title:'Kontext entlasten',
+    body:'Sichere Entscheidungen, offene Punkte und den nächsten Schritt. Öffne anschließend „Kontext“ für /compact oder prüfe die Übergabe für einen neuen Chat.',
+    prompt:'Fasse Ziel, getroffene Entscheidungen, wichtige Dateien, offene Fehler und den nächsten Schritt knapp für die Übergabe zusammen.'
+  }
+  if (cacheDrop(s)) return {
+    title:'Weniger Cache-Treffer',
+    body:'Beim letzten Aufruf sank die Trefferquote von ' + Math.round(s.previousReuse) + ' auf ' +
+      Math.round(s.lastReuse) + ' %. Halte wiederkehrende Anweisungen stabil und ergänze nur Änderungen.'
+  }
+  return null
 }
 
 export function quotaInfo(quota, now, formattedReset) {
