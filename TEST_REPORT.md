@@ -17,6 +17,8 @@
 
 **Qualität beim Start.** Die native Offline-Kopie zeigt mit synthetischen Daten die markierte Bewertung erst nach Zuordnung des aktiven lokalen Threads an. Ein neuer Zählerstand entfernt die alte Bewertung. Fünf zusätzliche Python-Tests prüfen die Bindung an den Export, die Eindeutigkeit einschließlich der Archive, SQLite, Dateirechte und Sitzungswechsel. Die JS-Tests prüfen zusätzlich abweichende Zähler und Kontowechsel während des Abgleichs. Der erste gemeinsame Online-Start nach dem Abruf der Kontingente ergab keinen eindeutigen Qualitätsstand. Die korrigierte Reihenfolge prüft die Sitzung vor dem Start des separaten Kontingentprozesses.
 
+Beim anschließenden Start mit explizitem `HOME` und `CODEX_HOME` des Testprofils erschienen nacheinander die Meldungen `Lokale Startbewertung ermittelt`, `Startkontingent empfangen`, `weekly gauge ready`, `thread in viewport` und `startup quality visible`. Der letzte Nachweis prüft ein verbundenes Element mit einem Wert statt „–“, positiver Breite und Höhe, vertikaler Überlappung mit dem Fenster und aktiver Sichtbarkeit. Der Test erfolgte ohne Dateidialog und ohne neue Nachricht. Das ist eine Rendererprüfung. Eine nachträgliche Sichtbestätigung der Note durch den Nutzer liegt noch nicht vor. Die geänderte Reihenfolge und die expliziten Profilpfade wurden zusammen getestet. Welche Änderung entscheidend war, ist damit nicht isoliert.
+
 Der echte System-Dateidialog bei atomarem Dateiersatz und zwei parallel antwortende Desktop-Threads bleiben separate Prüffälle. Die Erweiterung hat keine automatische Nachricht gesendet. Die neu freigegebene Startauswertung war auf den einzigen gebundenen Testchat begrenzt.
 
 ## Frühere Prüfungen auf Basis von 5.13.79

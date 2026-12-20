@@ -66,7 +66,7 @@ Nur im separaten, privaten Labor und nur nach Freigabe für diesen Verlauf verwe
 
 ```fish
 python3 -I -B "$adapter/smoke.py" --bind-quality --root "$lab"
-python3 -I -B "$adapter/smoke.py" --wayland --online --read-limits --read-quality --ui-status --root "$lab"
+env HOME="$lab/profile" CODEX_HOME="$lab/profile/.codex" python3 -I -B "$adapter/smoke.py" --wayland --online --read-limits --read-quality --ui-status --root "$lab"
 ```
 
 `--bind-quality` prüft den bisherigen Export und die eindeutige Zuordnung. Es legt einmalig einen privaten Prüfwert in `$lab/.quality-anchor` an und überschreibt keine bestehende Bindung. `--read-quality` berechnet die Bewertung beim Start neu. Sie benötigt für sich genommen keine Netzwerkfreigabe. Ohne diesen Schalter findet keine Startauswertung statt. Bei einer geänderten Exportdatei, einem weiteren Testthread oder unklarer Zuordnung entfällt sie. Die Datei enthält keine Berechtigung für weitere Sitzungen.
