@@ -20,10 +20,17 @@ const report = {
 }
 
 function request(env, method, params) {
-  const raw = execFileSync('python3', ['-I', '-B', 'dashboard.py'], {
-    cwd: __dirname, env, encoding: 'utf8',
-    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n'
-  })
+  // A finite input file guarantees EOF for the long-running stdio server,
+  // including when a sandbox retains a duplicate of the stdin pipe.
+  const file = path.join(env.TMPDIR, 'request.json')
+  fs.writeFileSync(file, JSON.stringify({ jsonrpc:'2.0', id:1, method, params }) + '\n', {mode:0o600})
+  const fd = fs.openSync(file, 'r')
+  let raw
+  try {
+    raw = execFileSync('python3', ['-I', '-B', 'dashboard.py'], {
+      cwd:__dirname, env, encoding:'utf8', stdio:[fd,'pipe','pipe'], timeout:15000
+    })
+  } finally { fs.closeSync(fd) }
   const { result, error } = JSON.parse(raw)
   assert.equal(error, undefined)
   return result

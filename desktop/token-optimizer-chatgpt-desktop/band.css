@@ -78,3 +78,11 @@ dialog nav { gap:5px }
 .gauges b, .live dd { font-size:15px }
 .live dl > div { padding:9px 0; border-top:1px solid var(--edge) }
 .live dt, .live small, .live p { color:var(--muted); font-size:13px }
+.measurement { display:flex; flex-wrap:wrap; gap:12px; align-items:center;
+  padding:15px 16px; margin:4px 0 16px; border:1px solid var(--edge); border-radius:14px }
+.measurement > div { flex:1 1 270px; min-width:0 }
+.measurement strong { font-size:14px }
+.measurement p { margin:4px 0 0 }
+.measurement small { color:var(--ink) }
+.measurement button { background:var(--track); font-size:13px; padding:8px 12px }
+.measurement button:hover { color:var(--accent) }

@@ -24,7 +24,13 @@ function createLiveView(dialog) {
     <div class="gauges">${gauges.map(([key,label]) => `<div data-gauge="${key}">
       <div><span>${label}</span><b></b></div><div class="track"><div></div></div><small></small></div>`).join('')}</div>
     <dl>${metrics.map(([key,label]) => `<div><dt>${label}</dt><dd data-value="${key}"></dd></div>`).join('')}</dl>
-    <p data-value="qualityInfo"></p>
+    <div class="measurement">
+      <div><strong>Qualitätsbewertung</strong>
+        <p data-value="qualityInfo"></p>
+        <small data-value="fileStatus" role="status"></small>
+      </div>
+      <button type="button" class="connect"></button>
+    </div>
     <small>Kontextbelastung nach Fensterbelegung. Cache-Treffer zählen zur Eingabe, Reasoning zur Ausgabe. Live-Zähler für Tools und Kompaktierungen beginnen mit der Beobachtung. „–“ steht für einen unbekannten Wert.</small>
     </main>`
   dialog.append(node)
@@ -40,7 +46,9 @@ function createLiveView(dialog) {
     bar.style.width = (value == null ? 0 : Math.min(value,100)) + '%'
     bar.style.background = positive || value < 70 ? 'var(--accent)' : value < 90 ? 'var(--bad)' : 'var(--warn)'
   }
-  function update(s, { parts, five, week, age, branch, score }) {
+  const connect = node.querySelector('.connect')
+  function update(s, { parts, five, week, age, branch, score, fileStatus, fileLabel }) {
+    connect.textContent = fileLabel
     const source = s.rememberedAtMs ? 'Gespeicherte Tokenwerte' : s.fromFile ? 'Mit Messdatei'
       : s.working ? 'Codex arbeitet' : s.usageAtMs ? 'Live' : 'Warte auf Messdaten'
     const values = {
@@ -52,7 +60,10 @@ function createLiveView(dialog) {
       tools:exact(s.toolCalls), compactions:exact(s.compactions), age, branch,
       quality:score == null ? dash : (s.quality.curve ? '≈ ' : '') + score + ' / 100', saved:exact(s.measuredSavings),
       estimated:exact(s.estimatedSavings), checkpoints:exact(s.checkpoints),
-      qualityInfo:score == null ? 'Die Qualitätsbewertung benötigt eine Messdatei mit einer Auswertung dieses Chats.'
+      fileStatus,
+      qualityInfo:score == null ? s.fromFile
+        ? 'Keine aktuelle Bewertung für diesen Kontext. Eine neue Auswertung ist erforderlich.'
+        : 'Wähle Tokenstand.json oder die Messdatei dieses Chats. Die Datei bleibt lokal.'
         : (s.quality.curve ? 'Unkalibrierte Schätzung mit der GPT-5.5-Vergleichskurve. ' : '') +
           'Die Bewertung beschreibt die Ressourcennutzung des Kontexts' +
           (s.quality.observedAtMs ? ' am ' + time(s.quality.observedAtMs) : '') + '.'
@@ -71,5 +82,5 @@ function createLiveView(dialog) {
     meter('five', five?.percentUsed, reset(five))
     meter('week', week?.percentUsed, reset(week))
   }
-  return {node, update}
+  return {node, update, connect}
 }

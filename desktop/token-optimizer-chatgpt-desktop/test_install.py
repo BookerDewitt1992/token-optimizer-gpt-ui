@@ -95,7 +95,9 @@ class Installer(unittest.TestCase):
             call(root, "diagnose")
             call(root, "report")
             report = root / "profile/dashboard.json"
-            self.assertEqual(json.loads(report.read_bytes())["runtime"], "codex")
+            data = json.loads(report.read_bytes())
+            self.assertEqual(data["runtime"], "codex")
+            self.assertEqual(data["version"], json.loads((lab.REPO / lab.CODEX_MANIFEST).read_bytes())["version"])
             self.assertEqual(report.stat().st_mode & 0o777, 0o600)
             call(root, "dashboard-on")
             self.assertIn("bereits aktuell", call(root, "update-renderer"))
@@ -193,6 +195,7 @@ class RendererUpdate(unittest.TestCase):
         self.backend = self.image / "marketplace/backend.py"
         self.backend.parent.mkdir(parents=True)
         self.backend.write_text("# synthetic")
+        lab.output(self.image / lab.PLUGIN / lab.CODEX_MANIFEST, {"name":lab.NAME,"version":lab.engine_version()})
         (self.image / lab.ADAPTER).mkdir(parents=True)
         for name in ("metrics.py","publish.py"):
             (self.image / lab.ADAPTER / name).write_text("# previous")
@@ -252,6 +255,16 @@ class RendererUpdate(unittest.TestCase):
                          {"image/manifest.json", *(str(Path("image") / lab.ADAPTER / name)
                            for name in ("metrics.py","publish.py"))})
         self.assertIn("bereits aktuell", lab.change(self.root, "update-adapter"))
+
+    def test_stale_engine_rejects_partial_updates_and_diagnosis(self):
+        before = lab.inventory(self.root)
+        with patch.object(lab, "engine_version", return_value="9.99.99"):
+            for action in ("diagnose", "update-adapter", "update-renderer", "install"):
+                with self.assertRaisesRegex(ValueError, "repair"):
+                    lab.change(self.root, action)
+            with self.assertRaisesRegex(ValueError, "repair"):
+                lab.report(self.root)
+        self.assertEqual(lab.inventory(self.root), before)
 
     def test_running_preview_holds_shared_lock(self):
         with self.marker.open("rb") as lock:

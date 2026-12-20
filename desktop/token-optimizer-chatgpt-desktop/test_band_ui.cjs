@@ -163,6 +163,14 @@ async function check() {
     await enter(A)
     await otherFill.getByText('62 %').waitFor()
     assert.equal(await other.locator(root+' .week b').textContent(),'–')
+    // The second window has never seen a live token count for A.
+    await other.evaluate(id => window.dispatchEvent(new MessageEvent('message', {
+      source:window, origin:location.origin, data:{hostId:'local',type:'mcp-notification',
+        method:'thread/compacted', params:{threadId:id,turnId:'remote-compact'}}
+    })),A)
+    await locator('.context b').getByText('–').waitFor()
+    await usage(A,124000)
+    await otherFill.getByText('62 %').waitFor()
     await other.locator(root+' .remember').click()
     await otherFill.getByText('–').waitFor()
     assert.equal(await field('.context b'),'62 %')
@@ -177,6 +185,37 @@ async function check() {
     await locator('.quality b').getByText('≈ 76').waitFor()
     assert.match(await field('.note'),/unkalibriert/)
     await locator('.bind').click()
+    assert.equal(await field('.quality b'),'–')
+    // Exercise the file button inside the modal with a real Firefox file
+    // handle. Only the picker is stubbed. All reads and writes go to OPFS
+    // on the intercepted test origin in a disposable browser profile.
+    await locator('.dashboard').click()
+    const chooser = page.waitForEvent('filechooser')
+    await locator('.live .connect').click()
+    await (await chooser).setFiles({ name:'Tokenstand.json',mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify({sessionId:B,status:'ok',quality:{score:90}}))})
+    await locator('.live [data-value=fileStatus]').getByText(/anderen Thread/).waitFor()
+    assert.equal(await field('.live [data-value=quality]'),'–')
+    await page.evaluate(async id => {
+      const directory = await navigator.storage.getDirectory()
+      const file = await directory.getFileHandle('Tokenstand.json',{create:true})
+      window.writeTestScore = async score => {
+        const writer = await file.createWritable()
+        await writer.write(JSON.stringify({sessionId:id,status:'ok',quality:{score,curve:'astra-proxy'}}))
+        await writer.close()
+      }
+      await window.writeTestScore(78)
+      window.showOpenFilePicker = async () => [file]
+    },A)
+    await locator('.live .connect').click()
+    const grade = locator('.live [data-value=quality]')
+    await grade.getByText('≈ 78 / 100').waitFor()
+    assert.match(await field('.live [data-value=fileStatus]'),/Lokale Messdatei/)
+    await page.evaluate(() => window.writeTestScore(88))
+    await grade.getByText('≈ 88 / 100').waitFor({timeout:11000})
+    await locator('.live .connect').click()
+    assert.equal(await grade.textContent(),'–')
+    await locator('.close').click()
     assert.equal(await field('.quality b'),'–')
     // Controlled file handles exercise re-read after replacement, loss of
     // access and an in-flight result after the composer changes threads.
@@ -196,6 +235,25 @@ async function check() {
     await locator('.quality b').getByText('68').waitFor()
     await page.evaluate(() => { window.sample.quality.score=91; window.changed() })
     await locator('.quality b').getByText('91').waitFor()
+    // While an older read is pending, two changes arrive. The UI should
+    // immediately consume the newest file without waiting for the timer.
+    await page.evaluate(async () => {
+      const changed = window.changed
+      const normalRead = File.prototype.text
+      let finish
+      File.prototype.text = function () {
+        File.prototype.text = normalRead
+        return new Promise(resolve => { finish = resolve })
+      }
+      const pending = changed()
+      await Promise.resolve()
+      window.sample.quality.score = 94
+      changed()
+      changed()
+      finish('{')
+      await pending
+    })
+    await locator('.quality b').getByText('94').waitFor({timeout:2500})
     await page.evaluate(() => { window.sample=null; window.changed() })
     await locator('.quality b').getByText('–').waitFor()
     assert.equal(await page.evaluate(() => window.changed),null)

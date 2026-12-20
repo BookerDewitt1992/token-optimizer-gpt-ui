@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -33,6 +34,24 @@ MARK = "token-optimizer-lab-v1"
 NAME = "token-optimizer-gpt-ui"
 PLUGIN = Path("marketplace/plugins") / NAME
 ADAPTER = PLUGIN / HERE.relative_to(REPO)
+CODEX_MANIFEST = Path(".codex-plugin/plugin.json")
+
+
+def engine_version():
+    # measure.py resolves its dashboard version from the active plugin.
+    manifest = json.loads((REPO / CODEX_MANIFEST).read_bytes())
+    version = manifest.get("version")
+    if (manifest.get("name") != "token-optimizer" or not isinstance(version, str)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)):
+        raise ValueError("Unbekannte Token-Optimizer-Version")
+    return version
+
+
+def check_engine(image):
+    manifest = json.loads((image / PLUGIN / CODEX_MANIFEST).read_bytes())
+    if manifest.get("name") != NAME or manifest.get("version") != engine_version():
+        raise ValueError("Andere Engine-Version. Testkopie mit repair neu bauen. "
+                         "Bei registriertem Dashboard zuerst dashboard-off ausführen.")
 
 
 def sha(path):
@@ -99,8 +118,8 @@ def plugin(base, root):
         shutil.copyfile(HERE / name, base / ADAPTER / name)
     for name in ("LICENSE", "LICENSE-SMALL-BUSINESS.md"):
         shutil.copyfile(REPO / name, dest / name)
-    output(dest / ".codex-plugin/plugin.json", {
-        "name": NAME, "version": "0.1.0", "description": "Lokales Codex-Dashboard für das ChatGPT-Testprofil",
+    output(dest / CODEX_MANIFEST, {
+        "name": NAME, "version": engine_version(), "description": "Lokales Codex-Dashboard für das ChatGPT-Testprofil",
         "mcpServers": "./.mcp.json", "interface": {"displayName":"Token Optimizer – GPT UI",
         "shortDescription":"Zeigt das lokale Codex-Dashboard an.", "category":"Developer Tools"}})
     output(dest / ".mcp.json", {"mcpServers": {"token_optimizer_ui": {
@@ -243,6 +262,8 @@ def change(root, action):
     if action == "uninstall" and not image.exists():
         return "Kein Testabbild installiert."
     previous = verify_lab(root, intact=action != "repair") if image.exists() else None
+    if previous and action in ("install", "diagnose", "update-renderer", "update-adapter"):
+        check_engine(image)
     if action in ("update-renderer", "update-adapter"):
         return update_renderer(root, previous, measurements=action == "update-adapter")
     if action in ("uninstall", "repair", "rollback") and registration(root).exists():
@@ -275,7 +296,7 @@ def change(root, action):
             if previous["release"] != RELEASE:
                 raise ValueError("Veraltete Kopie")
             renderer.verify(image / "app" / WEB, extra if previous["mode"] == "preview" else None)
-        return f"Geprüft: {RELEASE}, Python {platform.python_version()}, Node und Renderer. Testabbild: " + (
+        return f"Geprüft: {RELEASE}, Token Optimizer {engine_version()}, Python {platform.python_version()}, Node und Renderer. Testabbild: " + (
             previous["mode"] if previous else "fehlt")
     if action == "install" and previous and previous["mode"] == "preview":
         renderer.verify(image / "app" / WEB, extra)
@@ -290,6 +311,7 @@ def change(root, action):
 def report(root):
     check_package()
     verify_lab(root)
+    check_engine(root / "image")
     env = profile_env(root)
     work = root / "profile"
     # Run the existing generator quietly, with no browser launch or user CLI config.
@@ -301,7 +323,10 @@ def report(root):
     path = work / "dashboard.json"
     with tempfile.TemporaryDirectory(dir=root) as name:
         temp = Path(name) / "dashboard.json"
-        output(temp, dashboard.read_report())
+        data = dashboard.read_report()
+        if data.get("version") != engine_version():
+            raise ValueError("Der Bericht stammt von einer anderen Engine-Version.")
+        output(temp, data)
         if temp.stat().st_size > dashboard.MAX_REPORT:
             raise ValueError("Dashboard für den Import zu groß")
         temp.replace(path)
@@ -316,6 +341,7 @@ def dashboard_plugin(root, enable):
     data = verify_lab(root)
     if enable:
         check_package()
+        check_engine(root / "image")
         if data["mode"] != "preview":
             raise ValueError("Vor der Aktivierung die Testkopie einrichten")
     binary = root / "image/app/resources/codex"

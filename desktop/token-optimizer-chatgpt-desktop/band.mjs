@@ -104,6 +104,7 @@ function mount({ parent, chat, home, id }) {
     if ($('.panel')) $('.panel').hidden = session
     if (session) {
       liveView ??= createLiveView(dialog)
+      liveView.connect.onclick = bindMeasurement
       draw()
       return
     }
@@ -132,7 +133,8 @@ function mount({ parent, chat, home, id }) {
   }
   $('.close').onclick = closeDashboard
   dialog.onclose = () => { if (!dialog.open) closeDashboard() }
-  let previousPose, file, handle, watching, weeklyGauge, revision = 0, checking = false
+  let previousPose, file, handle, watching, weeklyGauge, revision = 0, checking = false, reload = false
+  let qualityVisible = false
   let expires = 0
   function clearHandoff(message = '') {
     expires = 0
@@ -252,7 +254,12 @@ function mount({ parent, chat, home, id }) {
     $('.note').textContent = [proxy ? '≈ Kontextqualität mit unkalibrierter GPT-5.5-Vergleichskurve geschätzt.' : '',
       s.rememberedAtMs ? 'Gespeicherte Tokenwerte vom ' + time(s.rememberedAtMs) + '.' : '',
       note || (!id ? '' : 'Tool-Aufrufe und Kompaktierungen ab Beobachtungsbeginn. Optional eine passende Messdatei auswählen.')].filter(Boolean).join(' ')
-    if (liveView && !liveView.node.hidden) liveView.update(s, { parts, five, week, age, branch, score })
+    if (liveView && !liveView.node.hidden) liveView.update(s, {
+      parts, five, week, age, branch, score, fileStatus:note, fileLabel:$('.bind').textContent
+    })
+    const showingQuality = !!liveView && !liveView.node.hidden && score !== null
+    if (showingQuality && !qualityVisible) console.info('token-optimizer: quality in dashboard')
+    qualityVisible = showingQuality
     $('.slim').setAttribute('aria-pressed', !!opts.slim)
     $('.motion').hidden = still.matches
     $('.motion').setAttribute('aria-pressed', !opts.still)
@@ -279,33 +286,50 @@ function mount({ parent, chat, home, id }) {
     revision++
     watching?.disconnect()
     watching = file = handle = null
+    reload = false
     note = ''
   }
   async function loadFile(picked, version) {
-    if (checking || revision !== version) return
+    if (revision !== version) return
+    if (checking) {
+      // Coalesce writes during getFile()/text(). The last change may be
+      // the only signal emitted for an atomic replacement.
+      if (handle && !picked) reload = true
+      return
+    }
     checking = true
     try {
       const current = picked || await handle.getFile()
       if (!id || current.size > 16384 || ![id + '.json','Tokenstand.json'].includes(current.name)) throw Error()
       const data = JSON.parse(await current.text())
-      if (revision !== version) return
+      if (revision !== version || reload) return
       if (data?.sessionId !== id || !['ok','partial'].includes(data.status)) throw Error()
+      if (!file) console.info('token-optimizer: measurement connected')
       file = data
       note = (handle ? 'Lokale Messdatei · ' : 'Einmalig eingelesene Messdatei · ') + time(current.lastModified)
       if (data.status === 'partial') note += ' · Daten unvollständig'
     } catch {
-      if (revision === version) {
+      if (revision === version && !reload) {
         forget()
+        console.info('token-optimizer: measurement rejected')
         note = 'Messdatei fehlt, ist ungültig oder gehört zu einem anderen Thread.'
       }
-    } finally { checking = false; draw() }
+    } finally {
+      checking = false
+      if (reload && handle) {
+        reload = false
+        void loadFile(null, revision)
+      } else if (host.isConnected) draw()
+    }
   }
   $('.metrics').onchange = e => {
     if (e.target.files[0]) loadFile(e.target.files[0], revision)
     e.target.value = ''
   }
-  $('.bind').onclick = async () => {
+  async function bindMeasurement() {
+    if (!id || !host.isConnected) return
     if (file) { forget(); draw(); return }
+    if (checking) return
     if (!window.showOpenFilePicker) return $('.metrics').click()
     const version = ++revision
     try {
@@ -317,14 +341,16 @@ function mount({ parent, chat, home, id }) {
       watching = new FileSystemObserver(() => loadFile(null, version))
       await watching.observe(handle)
     } catch (e) {
+      if (revision !== version) return
       watching?.disconnect()
       watching = null
-      if (e.name !== 'AbortError' && !file && revision === version) $('.metrics').click()
+      if (e.name !== 'AbortError' && !file) $('.metrics').click()
     }
   }
+  $('.bind').onclick = bindMeasurement
   const timer = setInterval(() => {
     if (document.hidden) return
-    if (handle) loadFile(null, revision)
+    if (handle && !checking) loadFile(null, revision)
     else draw()
   }, 5000)
   if (chat) parent.prepend(host)

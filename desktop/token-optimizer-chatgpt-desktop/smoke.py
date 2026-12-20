@@ -52,6 +52,7 @@ def ui_status(line):
         return "integrity warning"
     for label in ("renderer ready", "composer mounted", "home in viewport", "quota reply received",
                   "weekly gauge ready", "weekly gauge empty",
+                  "measurement connected", "measurement rejected", "quality in dashboard",
                   "thread in viewport", "chatgpt in viewport", "band outside viewport"):
         if b'"token-optimizer: ' + label.encode("ascii") + b'"' in line:
             return label
@@ -85,6 +86,7 @@ def interactive(cmd, env):
 def run(root, graphical=False, online=False, probe=False, testdir=None, status_only=False, startup_dir=None):
     install.check_package()
     data = install.verify_lab(root)
+    install.check_engine(root / "image")
     app = root / "image/app"
     if data["mode"] != "preview":
         raise ValueError("Keine Testversion aktiv")
