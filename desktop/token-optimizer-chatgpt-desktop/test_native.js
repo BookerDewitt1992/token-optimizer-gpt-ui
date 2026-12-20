@@ -46,12 +46,22 @@
     assert(ui.querySelector('.pet svg'))
     ui.querySelector('.toggle').click()
     assert(!ui.querySelector('.details').hidden)
-    for (const width of [320, 740]) {
+    ui.querySelector('.slim').click()
+    assert(band.host.hasAttribute('data-compact'))
+    for (const width of [320, 660, 740]) {
       fixture.style.width = width + 'px'
       const rect = band.host.getBoundingClientRect()
       assert(rect.height > 0 && rect.bottom <= input.getBoundingClientRect().top)
       assert(ui.querySelector('header').scrollWidth <= width)
+      for (const selector of ['.week b','.week .label']) {
+        const gauge = ui.querySelector(selector).getBoundingClientRect()
+        assert(gauge.width > 0 && gauge.height > 0 && gauge.right <= rect.right)
+      }
     }
+    ui.querySelector('.slim').click()
+    ui.querySelector('.quality').click()
+    assert(ui.activeElement === ui.querySelector('.live .connect'))
+    ui.querySelector('.close').click()
     ui.querySelector('.dashboard').click()
     assert(ui.querySelector('dialog').open)
     assert(ui.querySelector('.live [data-gauge=context] b').textContent === '50 %')

@@ -57,6 +57,12 @@ function mount({ parent, chat, home, id }) {
   const $ = sel => root.querySelector(sel)
   const opts = prefs()
   const labels = { context:'Kontext', quality:'Qualität', five:'5 Std.', week:'Woche', cache:'Cache-Treffer' }
+  const marksHtml = Object.entries(labels).map(([key,label]) => {
+    const action = key === 'quality' && id
+    const tag = action ? 'button' : 'span'
+    return `<${tag} class="mark ${key}" data-mark="${key}"${action ? ' type="button" aria-haspopup="dialog"' : ''}>
+      <i></i><b></b><span class="label">${label}</span></${tag}>`
+  }).join('')
   const fields = ['Kontextfenster','Qualität','5 Std. · Reset','Woche · Reset','Token gesamt','Eingabe',
     'Ausgabe','Cache-Treffer¹','Branch beim Start','Sitzungsalter','Tool-Aufrufe','Kompaktierungen',
     'Checkpoints','Letzter Checkpoint','Gespart · gemessen','Gespart · geschätzt','Cache-Ablauf','Letztes Ereignis',
@@ -64,7 +70,7 @@ function mount({ parent, chat, home, id }) {
   // Static template only. All data from events and files is assigned as text.
   root.innerHTML = `<style>${css}</style><section aria-label="Token Optimizer">
     <header><span class="pet"></span>
-    ${Object.entries(labels).map(([k,label]) => `<span class="mark ${k} ${['context','quality'].includes(k)?'':'extra'}" data-mark="${k}"><i></i><b></b><span class="label">${label}</span></span>`).join('')}
+    ${marksHtml}
     <nav><button type="button" class="dashboard" title="Lokales Codex-Dashboard öffnen">${chat ? "Codex-Dashboard" : "Dashboard"}</button>
     <button type="button" class="toggle" aria-controls="details" aria-label="Details und Einstellungen" title="Details und Einstellungen"></button></nav>
     </header><div class="details" id="details" hidden>
@@ -122,6 +128,12 @@ function mount({ parent, chat, home, id }) {
     }
   }
   $('.dashboard').onclick = () => { dialog.showModal(); showTab(!!id) }
+  if (id) $('.quality').onclick = () => {
+    dialog.showModal()
+    showTab(true)
+    liveView.connect.focus()
+    liveView.connect.scrollIntoView({block:'nearest'})
+  }
   $('.sessionTab').onclick = () => showTab(true)
   $('.reportTab').onclick = () => showTab(false)
   function closeDashboard() {
@@ -210,8 +222,10 @@ function mount({ parent, chat, home, id }) {
     const reset = v => v ? pct(v.percentUsed) + ' · ' + time(v.resetsAtMs) : 'Noch kein Stand gemeldet'
     const age = s.startedAtMs > 0 && s.startedAtMs <= now ? duration((now - s.startedAtMs)/1000).replace('under ', '< ') : dash
     mark(0, pct(s.contextPercent), s.contextPercent, context + ' Token')
-    mark(1, gradeLabel, score == null ? null : 100 - score, gradeLabel + ' / 100' +
-      (proxy ? ' · Unkalibrierte Schätzung mit GPT-5.5-Vergleichskurve' : ''), score === null ? '?' : (['S','A','B','C','D','F'].includes(s.quality.grade) ? s.quality.grade : gradeOf(score)))
+    const qualityHint = score == null ? (id ? 'Messdatei im Dashboard auswählen' : 'Kein lokaler Messwert')
+      : gradeLabel + ' / 100' + (proxy ? ' · Unkalibrierte Schätzung mit GPT-5.5-Vergleichskurve' : '')
+    mark(1, gradeLabel, score == null ? null : 100 - score, qualityHint, score === null ? '?' :
+      (['S','A','B','C','D','F'].includes(s.quality.grade) ? s.quality.grade : gradeOf(score)))
     mark(2, pct(five?.percentUsed), five?.percentUsed, reset(five))
     mark(3, pct(week?.percentUsed), week?.percentUsed, reset(week))
     if (!chat && weeklyGauge !== !!week) {

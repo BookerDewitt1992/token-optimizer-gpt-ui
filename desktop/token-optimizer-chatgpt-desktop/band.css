@@ -20,6 +20,7 @@ button:hover,button[aria-pressed=true] { background:var(--track) }
 button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
 nav { margin-inline-start:auto; gap:2px; flex-wrap:wrap }
 .mark { white-space:nowrap; color:var(--muted); font-size:11px }
+button.mark { padding:2px 3px; font-weight:400 }
 b,strong { font-weight:650; color:var(--ink); font-size:12px }
 i { width:15px; height:15px; border-radius:50%; flex:none;
   background:conic-gradient(var(--tone) var(--fill),var(--track) 0);
@@ -41,10 +42,13 @@ textarea { margin-top:8px; width:100%; min-height:115px; padding:8px; color:inhe
   border-radius:8px; background:var(--paper); font:12px/1.5 ui-monospace,monospace; resize:vertical }
 small:empty { display:none }
 small { display:block; margin-top:5px; overflow-wrap:anywhere }
-:host([data-compact]) .extra,:host([data-compact]) .label { display:none }
-@container (max-width:680px) { .quality .label,.cache { display:none } header { gap:9px } }
-@container (max-width:585px) { .context .label,.five i,.week i { display:none } header { gap:8px } }
-@container (max-width:490px) { .extra { display:none } header { gap:7px } }
+/* Quotas must stay identifiable, even in compact mode or a narrow split. */
+:host([data-compact]) .cache { display:none }
+:host([data-compact]) section > header { gap:8px; padding-block:2px }
+@container (max-width:715px) { .cache { display:none } header { gap:9px } }
+@container (max-width:595px) { .quality .label { display:none } header { gap:8px } }
+@container (max-width:510px) { .context .label,.five i,.week i { display:none } header { gap:7px } }
+@container (max-width:420px) { section > header > nav { flex-basis:100%; justify-content:flex-end } }
 @container (max-width:355px) { nav { gap:0 } header { padding:4px } .pet { width:25px } button { padding:4px } }
 dialog { background:var(--paper); color:var(--ink); width:95vw; height:91vh; padding:0; border:1px solid var(--edge);
   border-radius:15px; max-width:1550px; max-height:95vh; overflow:hidden }

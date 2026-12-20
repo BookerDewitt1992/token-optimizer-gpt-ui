@@ -306,11 +306,42 @@ async function check() {
     await page.locator(root+'[data-dark]').waitFor()
     assert.equal(await locator('.pet animate').count(),0)
     await locator('.slim').click()
+    // At 660px a saved compact preference used to hide the whole week
+    // gauge even though the number had arrived and was present in the DOM.
+    for (const width of [684,525,395,320]) {
+      await page.setViewportSize({width,height:680})
+      assert.equal(await field('.week b'),'25 %')
+      assert.ok(await locator('.week b').isVisible())
+      assert.ok(await locator('.week .label').isVisible())
+      assert.ok(await locator('.five').isHidden())
+      assert.ok(await locator('header').first().evaluate(h => h.scrollWidth <= h.clientWidth))
+    }
+    await page.setViewportSize({width:684,height:420})
     await page.locator(portal).evaluate((n,b) => n.dataset.aboveComposerConversationId=b,B)
     assert.equal(await field('.context b'),'10 %')
     assert.equal(await locator('.review textarea').inputValue(),'')
     assert.equal(await field('.quality b'),'–')
     assert.ok(await page.locator(root+'[data-compact]').count())
+    assert.ok(await locator('.week .label').isVisible())
+    await locator('.toggle').click()
+    if (process.env.GPT_UI_SHOTS) {
+      await page.locator(root).screenshot({path:path.join(temp,'compact.png')})
+    }
+    await locator('.quality').click()
+    await locator('.live .connect').waitFor()
+    assert.ok(await locator('.live .connect').evaluate(el => el.matches(':focus') &&
+      el.getBoundingClientRect().bottom <= innerHeight))
+    await locator('.close').click()
+    await locator('.toggle').click()
+    await send('account/rateLimits/updated',{rateLimits:{limitId:'codex',
+      primary:{windowDurationMins:300,usedPercent:9},secondary:{windowDurationMins:10080,usedPercent:25}}})
+    for (const width of [684,320]) {
+      await page.setViewportSize({width,height:680})
+      for (const label of ['.week','.five']) {
+        assert.ok(await locator(label+' b').isVisible())
+        assert.ok(await locator(label+' .label').isVisible())
+      }
+    }
     await send('item/completed',{threadId:B,turnId:'one',item:{type:'contextCompaction'}})
     assert.equal(await field('.context b'),'–')
     await send('account/updated',{})
