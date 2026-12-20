@@ -15,6 +15,8 @@ import dashboard
 INDEX = "webview/index.html"
 ASSETS = "webview/assets/token-optimizer/"
 BAND = ASSETS + "band.js"
+QUALITY_DATA = "webview/token-optimizer-quality.json"
+QUALITY_BYTES = 512
 
 TAG = b'<script defer src="/assets/token-optimizer/band.js"></script>'
 BLOCK = 4 * 1024 * 1024
@@ -59,18 +61,28 @@ def read_entry(stream, base, info):
     return data
 
 
-def verify(path, expected=None):
+def verify(path, expected=None, *, live_data=None):
     """Verify every file and block, not just the added assets."""
     with path.open("rb") as stream:
         header, base = read_header(stream)
         remaining = set(expected or {})
         for name, info in entries(header):
+            if name == QUALITY_DATA and live_data is not None:
+                # This is our private, non-executable runtime data, never a
+                # replacement for a file from the original application.
+                if info != {"size":QUALITY_BYTES, "unpacked":True}:
+                    raise ValueError("Unbekanntes Format der Live-Daten")
+                data = Path(str(path) + ".unpacked", QUALITY_DATA).read_bytes()
+                if data != live_data or len(data) != QUALITY_BYTES:
+                    raise ValueError("Ungültige Startdaten der Live-Bewertung")
+                live_data = None
+                continue
             data = read_entry(stream, base, info)
             if name in remaining:
                 if data != expected[name]:
                     raise ValueError("Renderer stimmt nicht mit Build überein")
                 remaining.remove(name)
-        if remaining:
+        if remaining or live_data is not None:
             raise ValueError("Renderer-Erweiterung fehlt")
 
 
@@ -129,10 +141,7 @@ def quota_meta(limits):
     return b'<meta name="token-optimizer-limits" content="' + encoded + b'">'
 
 
-def quality_meta(sample):
-    """Only for the temporary launch copy. Keep the UUID and the report out."""
-    if sample is None:
-        return b""
+def quality_fields(sample):
     sid, q = sample["sessionId"], sample["quality"]
     counts = [sample[k] for k in ("contextTokens", "contextWindow", "totalTokens")]
     if (not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", sid)
@@ -141,12 +150,18 @@ def quality_meta(sample):
             or q["grade"] not in ("S", "A", "B", "C", "D", "F")
             or q.get("curve") not in (None, "proxy", "astra-proxy")):
         raise ValueError("Unzulässige Startbewertung")
-    values = [digest(sid.encode("ascii")), *counts, q["observedAtMs"], q["score"], q["grade"], q.get("curve")]
-    encoded = json.dumps(values, separators=(",", ":"), allow_nan=False).encode("ascii")
+    return [digest(sid.encode("ascii")), *counts, q["observedAtMs"], q["score"], q["grade"], q.get("curve")]
+
+
+def quality_meta(sample):
+    """Only for the temporary launch copy. Keep the UUID and the report out."""
+    if sample is None:
+        return b""
+    encoded = json.dumps(quality_fields(sample), separators=(",", ":"), allow_nan=False).encode("ascii")
     return b"<meta name=\"token-optimizer-quality\" content='" + encoded + b"'>"
 
 
-def build(source, destination, extra, *, limits=None, quality=None):
+def build(source, destination, extra, *, limits=None, quality=None, feed=None):
     """Repackage only an already pinned renderer in a new, empty file.
 
     Keep the app host, original CSP, executable and all security settings intact.
@@ -159,7 +174,12 @@ def build(source, destination, extra, *, limits=None, quality=None):
         index = read_entry(inp, base, table[INDEX])
         if index.count(b"</head>") != 1 or TAG in index:
             raise ValueError("Unerwarteter Renderer-Einstieg")
-        additions = {INDEX:index.replace(b"</head>", quota_meta(limits) + quality_meta(quality) + TAG + b"</head>"), **extra}
+        meta = quota_meta(limits) + quality_meta(quality)
+        if feed:
+            if QUALITY_DATA in table or not quality:
+                raise ValueError("Unzulässige Live-Ressource")
+            meta += feed.meta(quality)
+        additions = {INDEX:index.replace(b"</head>", meta + TAG + b"</head>"), **extra}
         container = header["files"]["webview"]["files"]["assets"]["files"]
         if "token-optimizer" in container:
             raise ValueError("Ressourcen bereits vorhanden")
@@ -175,10 +195,15 @@ def build(source, destination, extra, *, limits=None, quality=None):
                 parts.append(dict(info))
             info["offset"] = str(offset)
             offset += info["size"]
+        # Add only our separate per-run data file after all packed
+        # resources have been indexed. Every packed block remains verified.
+        if feed:
+            header["files"]["webview"]["files"][Path(QUALITY_DATA).name] = {
+                "size":QUALITY_BYTES, "unpacked":True}
         raw = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode()
         padding = bytes(-len(raw) % 4)
         size = len(raw) + len(padding) + 8
         out.write(struct.pack("<4I", 4, size, size - 4, len(raw)) + raw + padding)
         for part in parts:
             out.write(part if isinstance(part, bytes) else read_entry(inp, base, part))
-    verify(destination, additions)
+    verify(destination, additions, live_data=feed.initialize(destination) if feed else None)

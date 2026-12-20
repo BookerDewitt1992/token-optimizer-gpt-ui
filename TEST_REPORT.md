@@ -1,5 +1,13 @@
 # Testbericht vom 20.12.2026
 
+## Phase 2 · Qualitätsanzeige bei Layoutwechsel und neuer Antwort
+
+**132 automatisierte Adaptertests bestanden** nach dem Stand `244ff004`. Node meldete 40, Python 92 erfolgreiche Tests. Der vollständige Installationszyklus blieb in diesem Lauf ausgelassen. Das reale Paket wurde mit `update-renderer` und `diagnose` geprüft. Es folgen die separaten UI-Prüfungen.
+
+* Firefox 153.0 prüfte bei 660 Pixeln Breite beide Layouts mit passender Startbewertung, geändertem Zählerstand bei identischem gerundeten Kontextanteil und erneut verbundener Bewertung. Der Test für veraltete gespeicherte Zähler scheiterte vor der Korrektur. Mit der Korrektur bestehen die Tests.
+* Im realen Owl-Renderer lieferte eine kurzlebige Offline-Kopie zwei synthetische Aktualisierungen. Nach Verwerfen der Startnote erschien die neue Bewertung ohne Dateiauswahl und blieb bei zweimaligem Umschalten erhalten. Das Überschreiben durch einen manuellen Einzelstand und die Rückkehr zur automatischen Verbindung funktionierten. Der Test lief in einem leeren Profil und prüfte auch alle elf Berichtsansichten.
+* Im genehmigten Einzelchat zeigte der letzte Start nacheinander `startup quality visible`, `live quality visible` und `live quality refreshed`. Der Vergleich bestätigte alle drei Zähler des vom Nutzer gezeigten Stands und eine aktuelle Bestätigung mehr als 30 Sekunden nach der Bewertung. Es gab keinen weiteren Modellaufruf. Der Wechsel nach einer zusätzlichen realen Antwort wurde in diesem Lauf nicht ausgelöst.
+
 ## Phase 2 · Erweiterte Statusleiste und Dateiverbindungen
 
 Für den integrierten Stand nach `12f479ea` bestanden **127 Adaptertests**. Die Zahl umfasst 33 Tests der Messung, sechs der laufenden Auswertung, acht des Dashboards, sechs der Übergabe, acht des Kontingentabrufs, acht der Hooks und 20 der Installation. Dazu kommen 23 Tests der Ereignisse, zwölf des Verlaufs und drei der Anzeigelogik. Der vollständige Installationslauf vor den Nachbesserungen am Wiederverbinden und Startabruf nutzte ein leeres Profil und die mitgelieferte Runtime. Im abschließenden Lauf wurde dieser eine speicherintensive Fall ausgelassen. Die aktualisierte Vorschau durchlief erneut Installation der Oberfläche, Diagnose und nativen Komponententest. Die zusätzlichen UI-Prüfungen sind separat ausgewiesen.
@@ -111,6 +119,7 @@ cd desktop/token-optimizer-chatgpt-desktop
 set active "$HOME/.local/npm/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"
 python3 -I -B test_metrics.py
 python3 -I -B test_watch_quality.py
+python3 -I -B test_quality_feed.py
 python3 -I -B test_quota.py
 python3 -I -B test_handoff.py
 python3 -I -B test_dashboard.py

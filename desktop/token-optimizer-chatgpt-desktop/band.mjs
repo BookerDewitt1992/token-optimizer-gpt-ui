@@ -3,6 +3,7 @@ const css = /* BAND_CSS */ ""
 const settingsKey = 'token-optimizer.gpt-ui.v1'
 const dash = '–'
 const sessions = new Sessions()
+let scoreFeed = null
 const usageHistory = new UsageHistory((() => { try { return window.localStorage } catch { return null } })())
 function rememberLive(id) {
   if (!id || !usageHistory.enabled()) return
@@ -157,6 +158,37 @@ function mount({ parent, chat, home, id }) {
   $('.close').onclick = closeDashboard
   dialog.onclose = () => { if (!dialog.open) closeDashboard() }
   let previousPose, file, handle, watching, weeklyGauge, revision = 0, checking = false, reload = false
+  let automatic, feedTimer, feedAbort, feedStamp, feedReport = false, feedFailed = false
+  const source = scoreFeed
+  async function followScore() {
+    if (!source || !id) return
+    const active = () => source === scoreFeed && host.isConnected
+    let read
+    try { read = await connectScore(source, id) } catch { return }
+    if (!read || !active()) return
+    const poll = async () => {
+      if (!active()) return
+      if (!document.hidden && !file) {
+        feedAbort = new AbortController()
+        const timeout = setTimeout(() => feedAbort.abort(), 3500)
+        try {
+          const sample = await read(feedAbort.signal)
+          if (!active()) return
+          feedFailed = false
+          if (sample || automatic) automatic = sample || {sessionId:id,status:'partial'}
+          draw()
+        } catch {
+          if (!active()) return
+          if (!feedFailed) console.info('token-optimizer: live quality unavailable')
+          feedFailed = true
+          if (automatic) automatic = {sessionId:id,status:'partial'}
+          draw()
+        } finally { clearTimeout(timeout) }
+      }
+      if (active()) feedTimer = setTimeout(poll, 2000)
+    }
+    await poll()
+  }
   let qualityVisible = false
   let startupVisible = false
   let expires = 0, gradeTimer
@@ -284,7 +316,7 @@ function mount({ parent, chat, home, id }) {
   }
   function draw() {
     const now = Date.now()
-    const s = home ? sessions.accountLimits() : sessions.snapshot(id, file, usageHistory.read(id, now), now)
+    const s = home ? sessions.accountLimits() : sessions.snapshot(id, file || automatic, usageHistory.read(id, now), now)
     clearTimeout(gradeTimer)
     if (s.quality?.checkedAtMs) {
       // Even if a file read hangs, a lost publisher cannot keep its score.
@@ -312,7 +344,9 @@ function mount({ parent, chat, home, id }) {
     const reset = v => v ? pct(v.percentUsed) + ' · ' + time(v.resetsAtMs) : 'Noch kein Stand gemeldet'
     const age = s.startedAtMs > 0 && s.startedAtMs <= now ? duration((now - s.startedAtMs)/1000).replace('under ', '< ') : dash
     mark(0, pct(s.contextPercent), s.contextPercent, context + ' Token')
-    const qualityHint = score == null ? (id ? 'Messdatei im Dashboard auswählen' : 'Kein lokaler Messwert')
+    const liveQuality = automatic && !file
+    const qualityHint = score == null ? (liveQuality ? 'Warte auf eine aktuelle Bewertung'
+      : id ? 'Messdatei im Dashboard auswählen' : 'Kein lokaler Messwert')
       : gradeLabel + ' / 100' + (proxy ? ' · Unkalibrierte Schätzung mit GPT-5.5-Vergleichskurve' : '')
     mark(1, gradeLabel, score == null ? null : 100 - score, qualityHint, score === null ? '?' :
       (['S','A','B','C','D','F'].includes(s.quality.grade) ? s.quality.grade : gradeOf(score)))
@@ -363,11 +397,26 @@ function mount({ parent, chat, home, id }) {
       : s.working ? 'Codex arbeitet.' : s.rememberedAtMs ? 'Gespeicherter Tokenstand'
       : s.lastEventAtMs ? 'Lokale Codex-Sitzung' : 'Warte auf Messdaten für diesen Thread.'
     $('.bind').hidden = !id
-    $('.bind').textContent = file ? 'Messdatei trennen' : 'Messdatei verbinden'
+    $('.bind').textContent = file ? 'Messdatei trennen' : liveQuality ? 'Andere Messdatei wählen' : 'Messdatei verbinden'
     $('.remember').hidden = $('.privacy').hidden = !id
     $('.remember').setAttribute('aria-pressed', usageHistory.enabled())
+    const status = liveQuality ? (feedFailed ? 'Verbindung zur Qualitätsmessung unterbrochen.'
+      : s.quality ? 'Qualität automatisch verbunden · ' + time(s.quality.observedAtMs)
+      : 'Warte auf eine aktuelle Bewertung für diesen Chat.') : ''
+    if (status) $('.tip').textContent = status
     const fileStatus = file?.quality?.checkedAtMs != null && !s.quality
-      ? 'Keine aktuelle Bewertung. Prüfe die laufende Messung und die Verbindung zur Datei.' : note
+      ? 'Keine aktuelle Bewertung. Prüfe die laufende Messung und die Verbindung zur Datei.'
+      : note || status
+    if (automatic && !file && s.quality?.checkedAtMs && !feedReport && feedStamp !== s.quality.checkedAtMs) {
+      const el = $('.quality b')
+      const rect = el.getBoundingClientRect()
+      if (host.isConnected && rect.width && rect.height && rect.bottom > 0 && rect.top < innerHeight &&
+          el.checkVisibility({opacityProperty:true,visibilityProperty:true})) {
+        console.info(feedStamp ? 'token-optimizer: live quality refreshed' : 'token-optimizer: live quality visible')
+        feedReport = !!feedStamp
+        feedStamp = s.quality.checkedAtMs
+      }
+    }
     $('.note').textContent = [s.quality?.startup ? 'Kontextqualität beim Start lokal ermittelt.' : '',
       proxy ? '≈ Kontextqualität mit unkalibrierter GPT-5.5-Vergleichskurve geschätzt.' : '',
       s.rememberedAtMs ? 'Gespeicherte Tokenwerte vom ' + time(s.rememberedAtMs) + '.' : '',
@@ -503,7 +552,10 @@ function mount({ parent, chat, home, id }) {
   rememberLive(id)
   draw()
   if (id) sessions.matchQuality(id).then(matched => { if (matched && host.isConnected) draw() })
+  if (source && id) void followScore()
   return { parent, chat, home, id, host, draw, remove() {
+    clearTimeout(feedTimer)
+    feedAbort?.abort()
     clearInterval(timer)
     clearTimeout(gradeTimer)
     document.removeEventListener('visibilitychange', resumed)
@@ -558,6 +610,11 @@ function schedule() {
 }
 function start() {
   console.info('token-optimizer: renderer ready')
+  const feed = document.head.querySelector('meta[name="token-optimizer-feed"]')
+  if (feed) {
+    scoreFeed = parseFeedMeta(feed.content)
+    feed.remove()
+  }
   const score = document.head.querySelector('meta[name="token-optimizer-quality"]')
   if (score) {
     score.remove()
@@ -592,6 +649,7 @@ function start() {
       return
     }
     if (['account/updated','account/login/completed'].includes(e.data.method)) {
+      scoreFeed = null
       usageHistory.clear()
       current?.remove()
       current = null

@@ -19,6 +19,74 @@ body{margin:12px auto;width:calc(100% - 24px);max-width:820px} textarea{display:
 <div data-utility>This computer · Choose project</div>
 <textarea aria-label="Testeingabe"></textarea></div></body></html>`
 
+// A change of display mode and a new token sample are independent. Even
+// two different samples may both round to the same context percentage.
+async function checkQualityModes(context, opts, errors) {
+  const page = await context.newPage()
+  page.setDefaultTimeout(4500)
+  page.on('pageerror', e => errors.push(e.message))
+  // Keep the new thread separate from the history of the two test windows.
+  const sessionId = '01931a8d-4c92-724a-b63e-432faa7a21de'
+  const initial = {sessionId,contextTokens:14100,contextWindow:200000,totalTokens:35000,
+    quality:{score:92,grade:'S',curve:'astra-proxy',observedAtMs:Date.now()}}
+  const meta = execFileSync('python3',['-B','-c',
+    'import renderer_package as r,json,sys; print(r.quality_meta(json.loads(sys.argv[1])).decode())',
+    JSON.stringify(initial)], opts)
+  const fixture = html.replace('</head>',meta+'</head>')
+    .replace('data-composer-placement="home" class="loading"', 'data-composer-placement="thread"')
+    .replace('<div data-above-composer-portal>',`<div data-above-composer-portal data-above-composer-conversation-id="${sessionId}">`)
+  await page.route('https://optimizer.test/quality', route =>
+    route.fulfill({ contentType:'text/html', body:fixture }))
+  await page.setViewportSize({width:684,height:680})
+  await page.emulateMedia({colorScheme:'dark'})
+  await page.goto('https://optimizer.test/quality')
+  const band = page.locator(root)
+  const top = band.locator('.quality b')
+  const detail = band.locator('.details dt:text-is("Qualität") + dd')
+  const toggle = band.locator('.slim')
+  const usage = sample => page.evaluate(s => {
+    window.dispatchEvent(new MessageEvent('message', { source:window, origin:location.origin,
+      data:{type:'mcp-notification',hostId:'local',method:'thread/tokenUsage/updated',
+        params:{threadId:s.sessionId,tokenUsage:{modelContextWindow:s.contextWindow,
+          last:{totalTokens:s.contextTokens},total:{totalTokens:s.totalTokens}}}} }))
+  },sample)
+  async function verify(compact, grade, value) {
+    if (await toggle.getAttribute('aria-pressed') !== String(compact)) await toggle.click()
+    assert.equal(await toggle.getAttribute('aria-pressed'),String(compact))
+    assert.equal(await band.evaluate(el => el.hasAttribute('data-compact')),compact)
+    assert.equal(await band.locator('.context b').textContent(),'7 %')
+    assert.equal(await band.locator('.quality i').textContent(),grade)
+    for (const field of [top,detail]) {
+      assert.equal(await field.textContent(),value)
+      assert.ok(await field.isVisible())
+    }
+  }
+  await usage(initial)
+  await top.getByText('≈ 92').waitFor()
+  assert.equal((await band.boundingBox()).width,660)
+  if (await toggle.isHidden()) await band.locator('.toggle').click()
+  await verify(true,'S','≈ 92')
+  await verify(false,'S','≈ 92')
+  assert.match(await band.locator('.note').textContent(),/beim Start/)
+  const next = {...initial,contextTokens:14800,totalTokens:51000}
+  await usage(next)
+  await verify(false,'?','–')
+  await verify(true,'?','–')
+  await page.evaluate(s => {
+    const now = Date.now()
+    const quality = {score:85,grade:'A',curve:'astra-proxy',observedAtMs:now,checkedAtMs:now}
+    const file = new File([JSON.stringify({...s,status:'ok',quality})], s.sessionId+'.json')
+    window.showOpenFilePicker = async () => [{ getFile: async () => file }]
+  },next)
+  await band.locator('.bind').click()
+  await top.getByText('≈ 85').waitFor()
+  await verify(true,'A','≈ 85')
+  await verify(false,'A','≈ 85')
+  assert.equal(await band.locator('.bind').textContent(),'Messdatei trennen')
+  assert.match(await band.locator('.note').textContent(),/Lokale Messdatei/)
+  await page.close()
+}
+
 async function check() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'optimizer-band-'))
   let browser
@@ -475,6 +543,7 @@ async function check() {
     await page.reload()
     await composer.evaluate(n => n.classList.remove('loading'))
     await page.locator(root+'[data-compact]').waitFor()
+    await checkQualityModes(context,opts,errors)
     assert.deepEqual(errors,[])
     assert.deepEqual(requests,[])
     console.log('Firefox',browser.version(),'passed: New chat, CSS visibility, layout, stream, limits, files, session/account changes, modes, dashboard, isolation')

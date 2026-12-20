@@ -75,6 +75,20 @@ Die Anzeige „≈“ kennzeichnet eine Schätzung. Abweichende Live-Zähler, ei
 
 ## Laufende Bewertung des gebundenen Testchats
 
+**Automatisch verbinden**. Nur nach Freigabe für die laufende Auswertung genau dieses Chats. Bei geschlossener Vorschau und gestopptem separatem Messprozess aus der Projektwurzel starten. Die vorhandene Einzelbindung muss bereits geprüft sein.
+
+```fish
+set adapter desktop/token-optimizer-chatgpt-desktop
+set lab /tmp/to-ui-verify/token-optimizer-lab
+env HOME="$lab/profile" CODEX_HOME="$lab/profile/.codex" python3 -I -B "$adapter/smoke.py" --wayland --online --read-limits --read-quality --watch-quality --ui-status --root "$lab"
+```
+
+Der Schalter `--watch-quality` ergänzt die Startmessung. Es ist keine Dateiauswahl erforderlich. **Details** zeigt „Qualität automatisch verbunden“. Der Launcher meldet `live quality visible` für den sichtbaren Messwert und `live quality refreshed` nach einer weiteren Bestätigung. Neue Tokenwerte können die bisherige Note vorübergehend entwerten, bis die neue Bewertung passt. Die Leiste gleicht die exakten Zähler ab. Ein gerundeter Prozentwert allein reicht nicht aus. „Andere Messdatei wählen“ ist eine optionale Übersteuerung.
+
+Beenden der Testkopie beendet auch die laufende Auswertung. Für die reine Startmessung beim nächsten Start `--watch-quality` weglassen. Bei unklarer Bindung startet der kombinierte Modus nicht. Bei einer zweiten Sitzung während des Betriebs stoppt die Messung. Ohne frische Bestätigung verfällt die laufende Note nach 30 Sekunden.
+
+### Alternative mit manueller Dateiauswahl
+
 Nur nach zusätzlicher Freigabe zur laufenden Auswertung im Ein-Thread-Testprofil verwenden. Die Bindung vom Start bleibt erhalten. Während die Vorschau läuft, in einem zweiten Terminal aus dem Projektordner starten.
 
 ```fish

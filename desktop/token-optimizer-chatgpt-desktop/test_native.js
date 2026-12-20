@@ -50,10 +50,18 @@
     assert(ui.querySelector('.context b').textContent === '50 %')
     assert(ui.querySelector('.quality b').textContent === '–')
     assert(ui.querySelector('.pet svg'))
+    // The test launcher changes a signed local data record without any
+    // picker, live account, additional model request or renderer reload.
+    for (let i=0;i<100 && ui.querySelector('.quality b').textContent !== '≈ 89';i++)
+      await new Promise(resolve => setTimeout(resolve, 100))
+    assert(ui.querySelector('.quality b').textContent === '≈ 89')
+    assert(ui.querySelector('.note').textContent.includes('automatisch verbunden'))
+    assert(ui.querySelector('.tip').textContent.includes('automatisch verbunden'))
     ui.querySelector('.toggle').click()
     assert(!ui.querySelector('.details').hidden)
     ui.querySelector('.slim').click()
     assert(band.host.hasAttribute('data-compact'))
+    assert(ui.querySelector('.quality b').textContent === '≈ 89')
     for (const width of [320, 660, 740]) {
       fixture.style.width = width + 'px'
       const rect = band.host.getBoundingClientRect()
@@ -65,6 +73,7 @@
       }
     }
     ui.querySelector('.slim').click()
+    assert(ui.querySelector('.quality b').textContent === '≈ 89')
     assert(ui.querySelector('.headline').textContent.includes('99.000 Token gesamt'))
     ui.querySelector('.week').click()
     assert(ui.querySelector('.factBody').textContent.includes('verbleiben'))
@@ -122,8 +131,8 @@
     assert(ui.querySelector('.live [data-value=quality]').textContent === '≈ 82 / 100')
     assert(ui.querySelector('.live .connect').textContent === 'Messdatei trennen')
     ui.querySelector('.live .connect').click()
-    assert(ui.querySelector('.live [data-value=quality]').textContent === '–')
-    assert(ui.querySelector('.live .connect').textContent === 'Messdatei verbinden')
+    assert(ui.querySelector('.live [data-value=quality]').textContent === '≈ 89 / 100')
+    assert(ui.querySelector('.live .connect').textContent === 'Andere Messdatei wählen')
     assert(ui.querySelector('.live [data-gauge=context] b').textContent === '50 %')
     ui.querySelector('.close').click()
     console.info('token-optimizer: component checks passed')

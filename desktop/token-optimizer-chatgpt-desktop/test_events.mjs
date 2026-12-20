@@ -416,6 +416,41 @@ test('Launch quality matches only the approved active thread, never the home vie
   assert.equal(sessions.snapshot(A).quality,undefined)
 })
 
+test('Older contradictory history hides launch quality only until matching live counters arrive', async () => {
+  const baseline = {sessionId:A,contextTokens:1250,contextWindow:5000,totalTokens:10000}
+  for (const change of [{contextTokens:1200},{contextWindow:4500},{totalTokens:9000},{contextTokens:null}]) {
+    for (const offset of [-60000,0,1]) {
+      const sessions = new Sessions()
+      sessions.initializeQuality(launch, now)
+      assert.ok(await sessions.matchQuality(A))
+      const history = {...baseline,...change,observedAtMs:now+offset}
+      const render = () => sessions.snapshot(A,null,history)
+      assert.equal(render().quality,undefined)
+      assert.equal(render().quality,undefined)
+      sessions.receive(tokens(A),owner,now+2)
+      assert.equal(render().quality?.score,offset < 0 ? 84 : undefined)
+    }
+  }
+})
+
+test('Live changes and compaction permanently invalidate a hidden or pending launch score', async () => {
+  const history = {sessionId:A,contextTokens:1000,contextWindow:5000,totalTokens:9000,observedAtMs:now-60000}
+  for (const event of [tokens(A,1200,10100),message('thread/compacted',{threadId:A,turnId:'one'})]) {
+    for (const pending of [true,false]) {
+      const sessions = new Sessions()
+      sessions.initializeQuality(launch,now)
+      const ready = sessions.matchQuality(A)
+      sessions.receive(tokens(B,1400),owner,now)
+      if (!pending) assert.ok(await ready)
+      assert.equal(sessions.snapshot(A,null,history).quality,undefined)
+      sessions.receive(event,owner,now+1)
+      sessions.receive(tokens(A),owner,now+2)
+      await ready
+      assert.equal(sessions.snapshot(A,null,history).quality,undefined)
+    }
+  }
+})
+
 test('A pending digest cannot restore launch quality after logout, compaction or newer saved counters', async () => {
   for (const kind of ['account/updated','thread/compacted','stored']) {
     const sessions = new Sessions()

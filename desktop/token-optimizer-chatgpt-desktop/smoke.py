@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Start a verified test copy in a Linux sandbox. Offline and headless by default."""
 import argparse
+from contextlib import nullcontext
 import fcntl
 import json
 import os
@@ -109,7 +110,8 @@ def ui_status(line):
     for label in ("renderer ready", "composer mounted", "home in viewport", "quota reply received",
                   "weekly gauge ready", "weekly gauge empty",
                   "measurement connected", "measurement rejected", "quality in dashboard",
-                  "startup quality visible",
+                  "startup quality visible", "live quality visible", "live quality refreshed",
+                  "live quality unavailable",
                   "thread in viewport", "chatgpt in viewport", "band outside viewport"):
         if b'"token-optimizer: ' + label.encode("ascii") + b'"' in line:
             return label
@@ -141,7 +143,7 @@ def interactive(cmd, env):
 
 
 def run(root, graphical=False, online=False, probe=False, testdir=None, status_only=False, startup_dir=None,
-        *, read_limits=False, read_quality=False):
+        *, read_limits=False, read_quality=False, watch_quality=False):
     install.check_package()
     data = install.verify_lab(root)
     install.check_engine(root / "image")
@@ -155,6 +157,9 @@ def run(root, graphical=False, online=False, probe=False, testdir=None, status_o
     assets = renderer.assets()
     renderer.verify(app / install.WEB, assets)
     limits = quality = None
+    feed = None
+    if watch_quality and (not startup_dir or not read_quality or testdir):
+        raise ValueError("Laufende Messung benötigt die ausdrückliche Startmessung")
     if startup_dir:
         if not graphical or probe or testdir or (read_limits and not online):
             raise ValueError("Startwerte nur in der manuellen Vorschau")
@@ -175,13 +180,18 @@ def run(root, graphical=False, online=False, probe=False, testdir=None, status_o
         if not script.endswith(suffix):
             raise ValueError("Unbekanntes Bundle")
         assets[renderer.BAND] = script[:-len(suffix)] + (install.HERE / "test_native.js").read_bytes() + suffix
+    if testdir or watch_quality:
+        from quality_feed import QualityFeed
+        if not quality:
+            raise ValueError("Keine bestätigte Einzelmessung für die Live-Bewertung")
+        feed = QualityFeed(quality)
     if testdir or limits or quality:
         original = root / "image/original-webview.asar"
         if install.sha(original) != install.PIN[install.WEB]:
             raise ValueError("Backup nicht verifiziert")
         dest = Path(testdir or startup_dir) / "app"
         shutil.copytree(app, dest, ignore=shutil.ignore_patterns("webview.asar"))
-        renderer.build(original, dest / install.WEB, assets, limits=limits, quality=quality)
+        renderer.build(original, dest / install.WEB, assets, limits=limits, quality=quality, feed=feed)
         app = dest
     # The smoke test is offline and ephemeral. A separately requested Wayland
     # preview shares only the test profile and display socket by default.
@@ -199,17 +209,19 @@ def run(root, graphical=False, online=False, probe=False, testdir=None, status_o
                 "--bind", env["HOME"], env["HOME"], "--chdir", env["HOME"],
                 "/preview/ChatGPT", "--ozone-platform=wayland",
                 "--user-data-dir=" + env["XDG_CONFIG_HOME"] + "/Test"]
-        if status_only:
-            return interactive(cmd, env)
         if not probe:
-            return subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, check=True)
+            with feed.updating(root) if feed else nullcontext():
+                if status_only:
+                    return interactive(cmd, env)
+                return subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, check=True)
     else:
         cmd += ["--dir", "/home/test", "--dir", "/home/test/.codex", "--chdir", "/home/test",
                 "/preview/ChatGPT", "--ozone-platform=headless", "--user-data-dir=/home/test/config"]
         env = {"HOME":"/home/test", "CODEX_HOME":"/home/test/.codex", "XDG_RUNTIME_DIR":"/run/user/test",
                "PATH":"/usr/bin:/bin", "LANG":"C.UTF-8"}
     cmd.append("--enable-logging=stderr")
-    with tempfile.TemporaryFile() as logs:
+    fixture = feed.updating(None, fixture=quality) if testdir else nullcontext()
+    with fixture, tempfile.TemporaryFile() as logs:
         with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=env, stdout=logs, stderr=logs) as child:
             try:
                 status = child.wait(timeout=18)
@@ -249,10 +261,13 @@ if __name__ == "__main__":
     parser.add_argument("--read-limits", action="store_true", help="Read Codex quota windows once before opening the online test window")
     parser.add_argument("--bind-quality", action="store_true", help="Bind the one approved test export without opening a window")
     parser.add_argument("--read-quality", action="store_true", help="Re-evaluate only the bound local test thread at launch")
+    parser.add_argument("--watch-quality", action="store_true", help="Keep only the bound test chat's score current until this preview closes")
     parser.add_argument("--ui-status", action="store_true", help="Show only fixed renderer and window status labels during manual testing")
     parser.add_argument("--probe", action="store_true", help="End the offline graphical test after 18 s")
     parser.add_argument("--components", action="store_true", help="Second disposable image with a synthetic Shadow DOM test")
     args = parser.parse_args()
+    if args.watch_quality and not args.read_quality:
+        parser.error("--watch-quality benötigt --read-quality")
     if args.bind_quality and any((args.wayland,args.online,args.read_limits,args.read_quality,args.ui_status,args.probe,args.components)):
         parser.error("--bind-quality wird allein mit --root verwendet")
     if args.read_quality and (not args.wayland or args.components or args.probe):
@@ -279,7 +294,7 @@ if __name__ == "__main__":
             elif args.read_limits or args.read_quality:
                 with tempfile.TemporaryDirectory(dir=args.root) as startup:
                     run(args.root, True, args.online, status_only=args.ui_status, startup_dir=startup,
-                        read_limits=args.read_limits, read_quality=args.read_quality)
+                        read_limits=args.read_limits, read_quality=args.read_quality, watch_quality=args.watch_quality)
             elif args.components:
                 with tempfile.TemporaryDirectory() as testdir:
                     run(args.root, args.wayland, args.online, args.probe, testdir)

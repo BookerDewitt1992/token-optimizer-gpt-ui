@@ -232,15 +232,23 @@ export class Sessions {
     }
   }
 
-  #checkLaunch(id, values) {
+  #checkLaunch(id, live, values = live) {
     const start = this.#launch
-    if (start?.id !== id) return
-    // A replay of exactly the same token usage on resume is common.
-    // Any different context, a compaction, or a later invalidation wins.
-    if (values.compactions || (values.rememberedAtMs > start.quality.observedAtMs && values.contextTokens == null) ||
-        sampleFields.some(k => values[k] != null && values[k] !== start[k])) {
-      this.#launch = null
+    if (!start || (start.id && start.id !== id)) return false
+    const differs = sample => sampleFields.some(k => sample[k] != null && sample[k] !== start[k])
+    // Check live data separately, even if a stored row masks its counters
+    // or the thread digest is still pending.
+    if (live.compactions || differs(live)) {
+      this.#replaceLaunch(id)
+      return false
     }
+    // A persisted row predating startup can be stale on resume. Hide the
+    // grade alongside conflicting data, but allow a matching live replay.
+    if (values.rememberedAtMs && (values.contextTokens == null || differs(values))) {
+      if (values.rememberedAtMs >= start.quality.observedAtMs) this.#replaceLaunch(id)
+      return false
+    }
+    return start.id === id
   }
 
   initializeLimits(values, now = Date.now()) {
@@ -466,9 +474,8 @@ export class Sessions {
     values.usageAtMs = Math.max(contextAt, totalAt, rememberedAt ?? 0) || null
     if (watching) {
       values.quality = watchedQuality(imported, file.quality.checkedAtMs, values, record, now)
-    } else if (!saved) {
-      this.#checkLaunch(id, values)
-      if (this.#launch?.id === id) values.quality = { ...this.#launch.quality }
+    } else if (!saved && this.#checkLaunch(id, live, values)) {
+      values.quality = { ...this.#launch.quality }
     }
     // Never present a score from a previous context as current after another
     // request or compaction. Ignore unrelated file timestamps for this check.
